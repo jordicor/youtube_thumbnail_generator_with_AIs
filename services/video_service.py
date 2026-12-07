@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Optional, List
 import aiosqlite
 
+from services.youtube_service import ACTIVE_UPLOAD_SQL, UploadActive
+
 
 class VideoService:
     """Service for video-related operations."""
@@ -71,10 +73,14 @@ class VideoService:
             return False
 
         # Delete from database (cascade will handle related records)
-        await self.db.execute("DELETE FROM videos WHERE id = ?", [video_id])
+        cursor = await self.db.execute(
+            "DELETE FROM videos WHERE id = ? AND NOT EXISTS ("
+            f"SELECT 1 FROM youtube_uploads WHERE video_id = ? AND {ACTIVE_UPLOAD_SQL})", (video_id, video_id),
+        )
         await self.db.commit()
-
-        return True
+        if cursor.rowcount == 0 and await self.get_video(video_id):
+            raise UploadActive(video_id)
+        return cursor.rowcount > 0
 
     async def hide_video(self, video_id: int) -> bool:
         """Hide a video from normal lists."""

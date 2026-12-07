@@ -39,6 +39,7 @@
                 <span class="meta-item hidden" id="videoMetaDuration">{{ icon('clock', 'icon-sm') }}<span></span></span>
                 <span class="meta-item hidden" id="videoMetaPeople">{{ icon('users', 'icon-sm') }}<span></span></span>
                 <span class="meta-item hidden" id="videoMetaThumbnails">{{ icon('image', 'icon-sm') }}<span></span></span>
+                <span class="hidden" id="videoMetaYouTube"></span>
             </div>
         </div>
         <div class="video-hero-actions">
@@ -64,6 +65,11 @@
             </button>
             <button type="button" class="workspace-tab hidden" role="tab" data-tab="transcript" id="tab-transcript" aria-controls="panel-transcript">
                 {{ icon('captions') }}<span>{{ t('video_detail.tabs.transcript') }}</span>
+            </button>
+            <button type="button" class="workspace-tab" role="tab" data-tab="youtube" id="tab-youtube" aria-controls="panel-youtube">
+                {{ icon('youtube') }}<span>{{ t('video_detail.tabs.youtube') }}</span>
+                <span class="tab-lock hidden" id="youtubeTabLock" title="{{ t('youtube.tab.off') }}">{{ icon('lock', 'icon-sm') }}</span>
+                <span class="tab-dot hidden" id="youtubeTabDot" title="{{ t('youtube.tab.pending') }}"></span>
             </button>
         </nav>
     </div>
@@ -651,6 +657,116 @@
         </div>
     </section>
 
+    <!-- ===================== YOUTUBE ===================== -->
+    <section class="tab-panel" id="panel-youtube" role="tabpanel" aria-labelledby="tab-youtube">
+        <div class="youtube-tab-notice hidden" id="youtubeConnect">
+            {{ icon('youtube', 'icon-lg') }}
+            <div>
+                <h3>{{ t('youtube.tab.connect_title') }}</h3>
+                <p>{{ t('youtube.tab.connect_text') }}</p>
+            </div>
+            <span id="youtubeConnectAction"><a class="btn btn-primary" href="/youtube/connect" target="_blank">{{ icon('youtube') }}<span>{{ t('youtube.connect') }}</span></a></span>
+        </div>
+        <p class="form-hint form-warning hidden" id="youtubeUploadFailed"></p>
+        <!-- An unlinked video: link it to its channel video, or upload it -->
+        <div class="youtube-unlinked hidden" id="youtubeUnlinked">
+            <p class="youtube-unlinked-question">{{ t('youtube.tab.unlinked_question') }}</p>
+            <div class="youtube-modes">
+                <div class="youtube-mode">
+                    <label class="youtube-mode-choice">
+                        <input type="radio" name="youtubeMode" value="link">
+                        <span><strong>{{ t('youtube.tab.mode_link') }}</strong><small class="form-hint">{{ t('youtube.tab.mode_link_hint') }}</small></span>
+                    </label>
+                    <div class="video-youtube-suggestion hidden" id="youtubeSuggestion">
+                        <p>{{ icon('youtube') }}<span id="youtubeSuggestionText"></span></p>
+                        <div class="video-youtube-suggestion-actions">
+                            <button type="button" class="btn btn-small btn-primary" data-youtube-action="suggestion-yes">{{ t('youtube.card.link_yes') }}</button>
+                            <button type="button" class="btn btn-small btn-secondary" data-youtube-action="suggestion-no">{{ t('youtube.card.link_no') }}</button>
+                        </div>
+                    </div>
+                    <button type="button" class="btn btn-secondary btn-small" data-youtube-action="pick">{{ icon('link', 'icon-sm') }}<span>{{ t('youtube.tab.pick') }}</span></button>
+                </div>
+                <div class="youtube-mode">
+                    <label class="youtube-mode-choice">
+                        <input type="radio" name="youtubeMode" value="upload">
+                        <span><strong>{{ t('youtube.tab.mode_upload') }}</strong><small class="form-hint">{{ t('youtube.tab.mode_upload_hint') }}</small></span>
+                    </label>
+                </div>
+            </div>
+        </div>
+        <!-- An upload queued or running (a task of the queue) -->
+        <div class="youtube-tab-notice youtube-upload-progress hidden" id="youtubeUploadProgress">
+            {{ icon('upload', 'icon-lg') }}
+            <div>
+                <h3 id="youtubeUploadTitle"></h3>
+                <div class="task-progress-bar"><div class="task-progress-fill upload" id="youtubeUploadBar"></div></div>
+                <p id="youtubeUploadState"></p>
+                <p id="youtubeUploadKeepsGoing">{{ t('youtube.upload.keeps_going') }}</p>
+            </div>
+            <button type="button" class="btn btn-secondary" id="youtubeUploadCancel" data-youtube-action="cancel-upload">{{ t('youtube.upload.cancel') }}</button>
+        </div>
+        <p class="form-hint form-warning hidden" id="youtubeError"></p>
+
+        <div class="generate-layout youtube-layout hidden" id="youtubeWorkspace">
+            <form class="generate-panel" id="youtubeForm" novalidate>
+                <div class="youtube-linked hidden" id="youtubeLinked"></div>
+                <!-- Steps are numbered as they show (youtube.js): a new upload starts with its channel -->
+                <fieldset class="youtube-fields" id="youtubeFields">
+                    <fieldset class="form-step hidden" id="youtubeChannelStep">
+                        <legend><span class="step-number"></span>{{ t('youtube.upload.step_channel') }}</legend>
+                        <div id="youtubeChannel"></div>
+                    </fieldset>
+                    <fieldset class="form-step">
+                        <legend><span class="step-number"></span>{{ t('youtube.tab.step_title') }}</legend>
+                        <div id="youtubeTitles"></div>
+                    </fieldset>
+                    <fieldset class="form-step" id="youtubeDescriptionStep">
+                        <legend><span class="step-number"></span>{{ t('youtube.tab.step_description') }}</legend>
+                        <div id="youtubeDescriptions"></div>
+                    </fieldset>
+                    <fieldset class="form-step">
+                        <legend><span class="step-number"></span>{{ t('youtube.tab.step_thumbnail') }}</legend>
+                        <p class="step-hint" id="youtubeThumbnailHint"></p>
+                        <div id="youtubeThumbnails"></div>
+                    </fieldset>
+                    <fieldset class="form-step" id="youtubeScheduleStep">
+                        <legend><span class="step-number"></span>{{ t('youtube.tab.step_schedule') }}</legend>
+                        <div id="youtubeSchedule"></div>
+                    </fieldset>
+                    <fieldset class="form-step hidden" id="youtubeVisibilityStep">
+                        <legend><span class="step-number"></span>{{ t('youtube.upload.step_visibility') }}</legend>
+                        <div id="youtubeVisibility"></div>
+                    </fieldset>
+                    <div class="youtube-submit">
+                        <button type="submit" class="btn btn-primary btn-large" id="youtubeReviewBtn"></button>
+                        <p class="engine-line">{{ icon('info', 'icon-sm') }}<span id="youtubeReviewNote"></span></p>
+                    </div>
+                </fieldset>
+            </form>
+
+            <aside class="generate-results youtube-side">
+                <div class="generate-results-header"><h3>{{ t('youtube.tab.preview_title') }}</h3></div>
+                <div class="youtube-preview" id="youtubePreview"></div>
+                <div id="youtubeNowSection">
+                    <h4 class="youtube-side-title">{{ t('youtube.tab.now_title') }}</h4>
+                    <div id="youtubeNow"></div>
+                </div>
+                <div id="youtubeSendsSection">
+                    <h4 class="youtube-side-title">{{ t('youtube.tab.sends_title') }}</h4>
+                    <div id="youtubeSends"></div>
+                </div>
+                <div class="hidden" id="youtubeUploadSection">
+                    <h4 class="youtube-side-title">{{ t('youtube.upload.what_happens') }}</h4>
+                    <ol class="youtube-upload-steps">
+                        <li>{{ t('youtube.upload.what_1') }}</li>
+                        <li>{{ t('youtube.upload.what_2') }}</li>
+                        <li>{{ t('youtube.upload.what_3') }}</li>
+                    </ol>
+                </div>
+            </aside>
+        </div>
+    </section>
+
     <!-- Thumbnail viewer -->
     <div class="lightbox hidden" id="thumbLightbox" tabindex="-1" role="dialog" aria-modal="true" aria-label="{{ t('thumbnails.viewer_label') }}">
         <div class="lightbox-stage" id="thumbLightboxStage">
@@ -710,6 +826,22 @@
     </div>
 
     {% include 'components/crop_dialog.html' %}
+
+    <!-- The channel video this video is -->
+    <div class="modal-overlay" id="youtubePicker">
+        <div class="modal-dialog youtube-picker" role="dialog" aria-modal="true" aria-labelledby="youtubePickerTitle">
+            <div class="modal-header">
+                <h3 class="modal-title" id="youtubePickerTitle">{{ t('youtube.picker.title') }}</h3>
+                <button type="button" class="icon-btn" data-youtube-picker="cancel" title="{{ t('common.close') }}" aria-label="{{ t('common.close') }}">{{ icon('x') }}</button>
+            </div>
+            <div class="modal-body">
+                <p class="form-hint">{{ t('youtube.picker.hint') }}</p>
+                <input type="search" class="input youtube-picker-search" id="youtubePickerSearch" maxlength="200"
+                       placeholder="{{ t('youtube.picker.search') }}" aria-label="{{ t('youtube.picker.search') }}">
+                <div class="youtube-picker-list" id="youtubePickerList"></div>
+            </div>
+        </div>
+    </div>
 
     <div id="deleteClusterModal" class="modal-overlay">
         <div class="modal-dialog modal-danger">

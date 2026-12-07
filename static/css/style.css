@@ -944,6 +944,26 @@ input[type="checkbox"] {
     background-color: var(--primary-soft);
 }
 
+/* The library's source menu: folders, then YouTube channels */
+.directory-section {
+    padding: 10px 12px 4px;
+    color: var(--text-subtle);
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+/* No channel connected: the section says how to connect one */
+.directory-item.is-disabled {
+    cursor: default;
+    color: var(--text-muted);
+}
+
+.directory-item.is-disabled:hover {
+    background-color: transparent;
+}
+
 .directory-item-info {
     flex: 1;
     min-width: 0;
@@ -1090,6 +1110,11 @@ input[type="checkbox"] {
     align-items: center;
     gap: 10px;
     cursor: pointer;
+}
+
+/* Nothing to select (a channel's videos) */
+.results-row label:has(input:disabled) {
+    cursor: default;
 }
 
 .results-row input[type="checkbox"] {
@@ -5695,5 +5720,865 @@ textarea.attention {
     .settings-fields,
     .settings-defaults {
         grid-template-columns: 1fr;
+    }
+}
+
+/* =============================================================================
+   YOUTUBE (static/js/youtube.js): the header button, Settings > YouTube and
+   the page Google's consent comes back to (templates/youtube_oauth.html)
+   ============================================================================= */
+
+.youtube-header-state {
+    color: var(--text-subtle);
+    font-size: 0.74rem;
+    font-weight: 500;
+}
+
+.youtube-header-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background-color: var(--success);
+}
+
+.youtube-header-dot.is-warning {
+    background-color: var(--warning);
+}
+
+.youtube-avatar {
+    flex-shrink: 0;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    object-fit: cover;
+}
+
+.youtube-avatar-sm {
+    width: 20px;
+    height: 20px;
+}
+
+.youtube-avatar-lg {
+    width: 52px;
+    height: 52px;
+}
+
+.youtube-avatar-empty {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background-color: var(--surface-3);
+    color: var(--text-subtle);
+}
+
+.youtube-avatar-empty .icon {
+    width: 50%;
+    height: 50%;
+}
+
+.youtube-channels {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+/* One connected channel: who it is, whether its permission works, its actions */
+.youtube-channel {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px 16px;
+    padding: 14px 16px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background-color: var(--surface);
+}
+
+.youtube-channel.is-empty {
+    border-style: dashed;
+    border-color: var(--border-strong);
+    background-color: transparent;
+}
+
+.youtube-channel-info {
+    flex: 1;
+    min-width: 200px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.youtube-channel-name {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.youtube-channel-actions,
+.youtube-channels-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+}
+
+.youtube-channel-error {
+    color: var(--warning);
+}
+
+.youtube-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 22px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background-color: var(--surface-3);
+    color: var(--text-muted);
+    font-size: 0.74rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.youtube-chip .icon {
+    width: 13px;
+    height: 13px;
+}
+
+.youtube-chip.is-on {
+    background-color: var(--success-soft);
+    color: var(--success);
+}
+
+.youtube-chip.is-warning {
+    background-color: var(--warning-soft);
+    color: var(--warning);
+}
+
+.youtube-oauth {
+    max-width: 640px;
+    margin: 48px auto;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 18px;
+}
+
+.youtube-oauth-card {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    width: 100%;
+    padding: 22px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background-color: var(--surface);
+}
+
+.youtube-oauth-card.is-error {
+    border-color: var(--warning);
+}
+
+.youtube-oauth-card h1 {
+    margin-bottom: 4px;
+    font-size: 1.15rem;
+}
+
+/* Library: YouTube filters, and each video's state on the channel */
+.filter-divider {
+    align-self: center;
+    width: 1px;
+    height: 22px;
+    margin: 0 4px;
+    background-color: var(--border-strong);
+}
+
+.chip:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.chip:disabled:hover {
+    border-color: var(--border);
+    color: var(--text-muted);
+}
+
+.chip .icon {
+    width: 14px;
+    height: 14px;
+}
+
+.youtube-chip.is-info {
+    background-color: var(--info-soft);
+    color: var(--info);
+}
+
+.video-youtube {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 10px;
+}
+
+.video-card.has-youtube-suggestion {
+    border-color: var(--warning);
+}
+
+.video-youtube-suggestion {
+    margin-top: 10px;
+    padding: 10px;
+    border-radius: var(--radius-sm);
+    background-color: var(--warning-soft);
+}
+
+.video-youtube-suggestion p {
+    display: flex;
+    gap: 6px;
+    margin: 0 0 8px;
+    color: var(--text);
+    font-size: 0.8rem;
+}
+
+.video-youtube-suggestion p .icon {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    margin-top: 2px;
+}
+
+.video-youtube-suggestion-actions {
+    display: flex;
+    gap: 6px;
+}
+
+.youtube-chip.is-primary {
+    background-color: var(--primary-soft);
+    color: var(--primary-hover);
+}
+
+/* Video page: the YouTube tab */
+#videoMetaYouTube {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.workspace-tab .tab-lock {
+    display: inline-flex;
+    color: var(--text-subtle);
+}
+
+.workspace-tab .tab-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background-color: var(--primary);
+}
+
+.youtube-tab-notice {
+    display: flex;
+    align-items: flex-start;
+    gap: 16px;
+    margin-bottom: 20px;
+    padding: 18px 20px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background-color: var(--surface);
+}
+
+.youtube-tab-notice > .icon {
+    flex: none;
+    color: var(--text-muted);
+}
+
+.youtube-tab-notice > div {
+    flex: 1;
+    min-width: 0;
+}
+
+.youtube-tab-notice h3 {
+    margin-bottom: 4px;
+    font-size: 1rem;
+}
+
+.youtube-tab-notice p {
+    color: var(--text-muted);
+    font-size: 0.875rem;
+}
+
+/* An unlinked video: link it or upload it */
+.youtube-unlinked {
+    margin-bottom: 20px;
+    padding: 18px 20px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background-color: var(--surface);
+}
+
+.youtube-unlinked-question {
+    margin-bottom: 12px;
+    color: var(--text-muted);
+}
+
+.youtube-modes {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
+
+.youtube-mode {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 12px 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background-color: var(--surface-2);
+}
+
+.youtube-mode.is-on {
+    border-color: var(--primary);
+    background-color: var(--primary-softer);
+}
+
+.youtube-mode-choice {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    width: 100%;
+    cursor: pointer;
+}
+
+.youtube-mode-choice > input {
+    flex: none;
+    margin-top: 4px;
+    accent-color: var(--primary);
+}
+
+.youtube-mode-choice strong {
+    display: block;
+    margin-bottom: 2px;
+}
+
+.youtube-mode .video-youtube-suggestion {
+    width: 100%;
+    margin-top: 0;
+}
+
+/* An upload on its way */
+.youtube-upload-progress .task-progress-bar {
+    margin: 10px 0 8px;
+}
+
+.youtube-upload-progress p + p {
+    margin-top: 4px;
+}
+
+#youtubeError,
+#youtubeUploadFailed {
+    margin-bottom: 16px;
+}
+
+/* The new upload's steps */
+.youtube-channel-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.youtube-channel-row .select {
+    flex: 1;
+    min-width: 0;
+}
+
+.youtube-fields-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 14px;
+    margin-top: 14px;
+}
+
+.youtube-fields-grid .field.is-wide {
+    grid-column: 1 / -1;
+}
+
+.youtube-fields-grid :is(.select, .input),
+.youtube-upload-date .input {
+    width: 100%;
+    min-width: 0;
+}
+
+.youtube-privacy-hint {
+    margin-top: 8px;
+}
+
+.youtube-upload-date {
+    max-width: 260px;
+    margin-top: 12px;
+}
+
+.youtube-upload-steps {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding-left: 20px;
+    color: var(--text-muted);
+    font-size: 0.88rem;
+}
+
+@media (max-width: 640px) {
+    .youtube-modes,
+    .youtube-fields-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
+.generate-layout.youtube-layout {
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+}
+
+.youtube-fields {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: none;
+}
+
+.youtube-fields:disabled :is(.youtube-choice, .youtube-pick, .toggle-row) {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.youtube-linked {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--border);
+}
+
+.youtube-linked > img,
+.youtube-linked-thumb {
+    flex: none;
+    width: 128px;
+    aspect-ratio: 16 / 9;
+    border-radius: var(--radius-sm);
+    background-color: var(--surface-2);
+    object-fit: cover;
+}
+
+.youtube-linked-text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.youtube-linked-label {
+    color: var(--text-subtle);
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+}
+
+.youtube-linked-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 6px;
+}
+
+.youtube-choices {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.youtube-choice {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background-color: var(--surface-2);
+    cursor: pointer;
+}
+
+.youtube-choice.is-on {
+    border-color: var(--primary);
+    background-color: var(--primary-softer);
+}
+
+.youtube-choice > input {
+    flex: none;
+    margin-top: 4px;
+    accent-color: var(--primary);
+}
+
+.youtube-choice-text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.youtube-choice-muted {
+    color: var(--text-muted);
+}
+
+.youtube-star {
+    display: inline-flex;
+    margin-left: 6px;
+    color: var(--warning);
+    vertical-align: -2px;
+}
+
+.youtube-count.form-warning {
+    color: var(--warning);
+}
+
+.youtube-subchoices .youtube-choice {
+    background-color: var(--surface);
+}
+
+.youtube-excerpt {
+    color: var(--text-muted);
+    font-size: 0.85rem;
+}
+
+.youtube-choice-none {
+    padding: 4px 2px;
+}
+
+.youtube-more {
+    margin-top: 10px;
+}
+
+.youtube-picks {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.youtube-pick {
+    position: relative;
+    display: block;
+    padding: 0;
+    overflow: hidden;
+    border: 2px solid transparent;
+    border-radius: var(--radius);
+    background-color: var(--surface-2);
+    cursor: pointer;
+}
+
+.youtube-pick img {
+    display: block;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    object-fit: cover;
+}
+
+.youtube-pick.is-on {
+    border-color: var(--primary);
+    box-shadow: var(--focus-ring);
+}
+
+.youtube-pick-check {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background-color: var(--primary);
+    color: #fff;
+}
+
+.youtube-pick.is-on .youtube-pick-check {
+    display: flex;
+}
+
+.youtube-keep-thumbnail {
+    margin-top: 10px;
+}
+
+.youtube-choice .youtube-date {
+    width: auto;
+    max-width: 260px;
+}
+
+.youtube-submit {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 18px 20px;
+}
+
+.youtube-submit .btn {
+    justify-content: center;
+    width: 100%;
+}
+
+.youtube-submit .engine-line.form-warning {
+    color: var(--warning);
+}
+
+.youtube-preview {
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background-color: var(--surface-2);
+}
+
+.youtube-preview-image {
+    position: relative;
+    aspect-ratio: 16 / 9;
+    background-color: var(--surface-3);
+}
+
+.youtube-preview-image img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.youtube-preview-info {
+    display: flex;
+    gap: 12px;
+    padding: 12px 14px;
+}
+
+.youtube-preview-info > div {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.youtube-preview-info strong {
+    line-height: 1.35;
+}
+
+.youtube-preview-avatar {
+    flex: none;
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    object-fit: cover;
+}
+
+.youtube-side-title {
+    margin: 22px 0 10px;
+    color: var(--text-muted);
+    font-size: 0.9rem;
+}
+
+.youtube-now {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+}
+
+.youtube-now img {
+    flex: none;
+    width: 120px;
+    aspect-ratio: 16 / 9;
+    border-radius: var(--radius-sm);
+    object-fit: cover;
+}
+
+.youtube-now > div {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.youtube-now-title {
+    overflow-wrap: anywhere;
+}
+
+.youtube-sends {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.youtube-sends li {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 0.85rem;
+    overflow-wrap: anywhere;
+}
+
+.youtube-send-date {
+    color: var(--text-subtle);
+    font-size: 0.78rem;
+}
+
+/* Review before sending (inside the app's confirmation dialog) */
+.youtube-review {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.youtube-review-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.youtube-review-label {
+    color: var(--text-subtle);
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+}
+
+.youtube-review-change {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    overflow-wrap: anywhere;
+}
+
+.youtube-review-change > .icon {
+    flex: none;
+    color: var(--text-muted);
+}
+
+.youtube-review-before {
+    color: var(--text-subtle);
+    text-decoration: line-through;
+}
+
+.youtube-review-value {
+    overflow-wrap: anywhere;
+}
+
+.youtube-review-row.has-images .youtube-review-before {
+    text-decoration: none;
+    opacity: 0.6;
+}
+
+.youtube-review-row img {
+    display: block;
+    width: 150px;
+    aspect-ratio: 16 / 9;
+    border-radius: var(--radius-sm);
+    object-fit: cover;
+}
+
+.youtube-review-same {
+    color: var(--text-muted);
+    font-size: 0.85rem;
+}
+
+/* Choosing the channel video */
+.modal-dialog.youtube-picker {
+    display: flex;
+    flex-direction: column;
+    width: min(720px, calc(100vw - 32px));
+    max-width: none;
+    max-height: calc(100vh - 40px);
+}
+
+.youtube-picker .modal-body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    overflow-y: auto;
+}
+
+.youtube-picker-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.youtube-picker-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    padding: 8px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background-color: var(--surface-2);
+    color: var(--text);
+    text-align: left;
+    cursor: pointer;
+}
+
+.youtube-picker-item:hover:not(:disabled) {
+    border-color: var(--primary);
+}
+
+.youtube-picker-item:disabled {
+    opacity: 0.55;
+    cursor: default;
+}
+
+.youtube-picker-item > img,
+.youtube-picker-thumb {
+    flex: none;
+    width: 112px;
+    aspect-ratio: 16 / 9;
+    border-radius: var(--radius-sm);
+    background-color: var(--surface-3);
+    object-fit: cover;
+}
+
+.youtube-picker-text {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.youtube-picker-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+@media (max-width: 1000px) {
+    .generate-layout.youtube-layout {
+        grid-template-columns: 1fr;
+    }
+}
+
+@media (max-width: 640px) {
+    .youtube-picks {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .youtube-linked,
+    .youtube-tab-notice {
+        flex-wrap: wrap;
     }
 }

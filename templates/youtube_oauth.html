@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% from 'components/macros.html' import icon %}
+
+{# The tab Google's consent page ran in (api/main.py, /youtube/connect and /youtube/oauth) #}
+{% block title %}{{ t('youtube.oauth.page_title') }} - {{ t('common.app_name') }}{% endblock %}
+
+{% block content %}
+<section class="youtube-oauth">
+    {% if connected %}
+    <div class="youtube-oauth-card">
+        {% if connected.thumbnail_url %}
+        <img class="youtube-avatar youtube-avatar-lg" src="{{ connected.thumbnail_url }}" alt="" referrerpolicy="no-referrer">
+        {% else %}
+        <span class="youtube-avatar youtube-avatar-lg youtube-avatar-empty">{{ icon('youtube') }}</span>
+        {% endif %}
+        <div>
+            <h1>{{ t('youtube.oauth.connected_title', channel=connected.title) }}</h1>
+            <p class="form-hint">{{ t('youtube.oauth.connected_text') }}</p>
+        </div>
+    </div>
+    {% else %}
+    <div class="youtube-oauth-card is-error" role="alert">
+        <span class="youtube-avatar youtube-avatar-lg youtube-avatar-empty">{{ icon('alert') }}</span>
+        <div>
+            <h1>{{ t('youtube.oauth.failed_title') }}</h1>
+            <p class="form-hint">{{ error }}</p>
+        </div>
+    </div>
+    {% endif %}
+    <a class="btn btn-secondary" href="/">{{ icon('library') }}<span>{{ t('youtube.oauth.back') }}</span></a>
+</section>
+{% endblock %}
+
+{% block scripts %}
+{% if connected %}
+<script>
+    // The app's other tabs (Settings, the header) show the channel at once
+    window.YouTube.announce({ connected: {{ connected.channel_id | tojson }} });
+    // Google's page ran in a tab of its own: close it when the browser allows it
+    window.close();
+</script>
+{% endif %}
+{% endblock %}

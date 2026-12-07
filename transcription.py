@@ -25,7 +25,7 @@ from config import (
     ELEVENLABS_KEYTERMS,
     ELEVENLABS_ENTITY_DETECTION,
 )
-from utils import setup_logger, VideoOutput
+from utils import setup_logger, VideoOutput, check_analysis_cancelled
 
 logger = setup_logger(__name__)
 
@@ -265,7 +265,7 @@ def read_transcription(output: VideoOutput) -> Optional[str]:
     return '\n'.join(lines).strip()
 
 
-def transcribe_video(video_path: Path, output: VideoOutput) -> str:
+def transcribe_video(video_path: Path, output: VideoOutput, cancellation_check=None) -> str:
     """
     Transcribe a video file, or read the transcription it already has.
 
@@ -285,6 +285,7 @@ def transcribe_video(video_path: Path, output: VideoOutput) -> str:
     """
 
     logger.info(f"Transcribing: {video_path.name}")
+    check_analysis_cancelled(cancellation_check)
 
     # Check if already transcribed
     saved = read_transcription(output)
@@ -297,9 +298,11 @@ def transcribe_video(video_path: Path, output: VideoOutput) -> str:
         save_transcription('', output, video_path)
         return ''
 
+    check_analysis_cancelled(cancellation_check)
     audio_path = extract_audio(video_path)
 
     try:
+        check_analysis_cancelled(cancellation_check)
         # Transcribe
         full_response = None
         if USE_LOCAL_WHISPER:

@@ -168,6 +168,22 @@
                 </div>
             </section>
 
+            <section class="settings-section" data-settings-section="youtube">
+                <h4 class="settings-section-title">{{ icon('youtube') }}<span>{{ t('youtube.settings_title') }}</span></h4>
+                <div class="settings-group">
+                    <h5>{{ t('youtube.channel_title') }}</h5>
+                    <p class="form-hint">{{ t('youtube.channel_info') }}</p>
+                    <!-- Rendered by static/js/youtube.js; its actions apply at once, without Save -->
+                    <div class="youtube-channels" id="settingsYouTubeChannels" aria-live="polite"></div>
+                </div>
+                <div class="settings-group hidden" id="settingsYouTubeUpload">
+                    <h5>{{ t('youtube.defaults.title') }}</h5>
+                    <p class="form-hint">{{ t('youtube.defaults.info') }}</p>
+                    <!-- Rendered by static/js/youtube.js; every change is saved at once, without Save -->
+                    <div id="settingsYouTubeUploadFields" aria-live="polite"></div>
+                </div>
+            </section>
+
             <section class="settings-section" data-settings-section="gpu">
                 <h4 class="settings-section-title">{{ icon('settings') }}<span>{{ t('gpu.title') }}</span></h4>
                 <p class="form-hint">{{ t('gpu.info') }}</p>

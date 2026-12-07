@@ -41,6 +41,24 @@ def _host_name(host: str) -> str:
     return host.rsplit(':', 1)[0] if host.count(':') == 1 else host
 
 
+def _loopback_peer(scope) -> bool:
+    peer = scope.get("client")
+    try:
+        address = ipaddress.ip_address(peer[0] if peer else "")
+    except ValueError:
+        return False
+    return (getattr(address, "ipv4_mapped", None) or address).is_loopback
+
+
+def _uses_youtube_account(path: str, method: str) -> bool:
+    path = path.rstrip('/')
+    if path.startswith('/api/youtube/'):
+        return method in UNSAFE_METHODS or path.endswith(('/current', '/upload-options'))
+    return path in ('/youtube/connect', '/youtube/oauth') or (
+        path.startswith('/api/tasks/upload/') and path.endswith('/cancel')
+    )
+
+
 class RequestGuardMiddleware:
     """Refuses requests for other hosts and cross-site requests that change data."""
 
@@ -79,8 +97,18 @@ class RequestGuardMiddleware:
             await response(scope, receive, send)
             return
 
+        origin = headers.get('origin')
+        if _uses_youtube_account(scope["path"], scope["method"]):
+            # Google's callback is a cross-site navigation protected by state and PKCE.
+            callback = scope["path"].rstrip('/') == '/youtube/oauth'
+            own_page = (origin == f"{scope['scheme']}://{host}" if origin is not None else
+                        headers.get('sec-fetch-site') in (None, 'none', 'same-origin'))
+            if not _loopback_peer(scope) or (not callback and not own_page):
+                response = JSONResponse(status_code=403, content={"detail": t('api.errors.youtube_local_only')})
+                await response(scope, receive, send)
+                return
+
         if scope["method"] in UNSAFE_METHODS:
-            origin = headers.get('origin')
             # Without Origin, a browser still says where the request comes from
             cross_site = (
                 not self._origin_allowed(origin, host) if origin is not None

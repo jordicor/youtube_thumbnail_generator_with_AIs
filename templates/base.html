@@ -24,6 +24,12 @@
                 </a>
             </nav>
             <div class="header-actions">
+                <!-- The connected YouTube channel, or that there is none (static/js/youtube.js) -->
+                <button type="button" class="header-btn youtube-header-btn" id="youtubeHeaderBtn" data-open-settings="youtube"
+                        aria-haspopup="dialog" aria-controls="settingsDialog" title="{{ t('youtube.header_hint_off') }}">
+                    {{ icon('youtube') }}<span>{{ t('youtube.header_label') }}</span>
+                    <span class="youtube-header-state">{{ t('youtube.header_off') }}</span>
+                </button>
                 <button type="button" class="header-btn" id="settingsBtn" data-open-settings="thumbnails" aria-haspopup="dialog" aria-expanded="false"
                         aria-controls="settingsDialog" title="{{ t('settings.open_hint') }}">
                     {{ icon('settings') }}<span>{{ t('settings.button') }}</span>
@@ -126,6 +132,7 @@
     <script src="/static/js/task-queue.js"></script>
     <script src="/static/js/help.js"></script>
     <script src="/static/js/settings.js"></script>
+    <script src="/static/js/youtube.js"></script>
     <script>
         // Global utility function to escape HTML and prevent XSS
         // Use this when inserting user-generated content into innerHTML,

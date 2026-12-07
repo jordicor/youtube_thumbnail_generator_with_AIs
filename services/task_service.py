@@ -1,7 +1,7 @@
 """
 Task Service
 
-Unified service for managing analysis and generation tasks.
+Unified service for managing analysis, generation and upload tasks.
 Provides a single interface for the task queue UI to list and cancel tasks.
 """
 
@@ -31,10 +31,16 @@ async def release_interrupted_tasks(db: aiosqlite.Connection) -> dict:
     queue and keep their claim. The thumbnails an interrupted generation had
     finished stay.
 
-    Returns how many analyses and generation jobs were interrupted.
+    Uploads only run in the worker: one that was running when it stopped ends
+    in error (YouTube keeps nothing of an unfinished upload; one YouTube
+    already had stays linked), one that was stopping is cancelled. Queued
+    uploads stay.
+
+    Returns how many analyses, generation jobs and uploads were interrupted.
     """
     from services.analysis_service import ANALYSIS_INTERRUPTED_MESSAGE, ANALYSIS_RUNNING_STATES
     from services.generation_service import STOPPING_JOB_SQL
+    from services.youtube_upload import INTERRUPTED_MESSAGES, INTERRUPTED_SQL
 
     running = ','.join('?' * len(ANALYSIS_RUNNING_STATES))
     active = ','.join('?' * len(TaskService.GENERATION_ACTIVE_STATES))
@@ -43,7 +49,7 @@ async def release_interrupted_tasks(db: aiosqlite.Connection) -> dict:
         analyses = await db.execute(
             f"""
             UPDATE videos
-            SET status = 'pending', error_message = ?, analysis_run = NULL, analysis_previous_status = NULL,
+            SET status = 'error', error_message = ?, analysis_run = NULL, analysis_previous_status = NULL,
                 analysis_outcome = 'error'
             WHERE status IN ({running})
             """,
@@ -98,11 +104,12 @@ async def release_interrupted_tasks(db: aiosqlite.Connection) -> dict:
                               WHERE queued.video_id = videos.id AND queued.status = 'pending')
               {keep_live}
         """, list(live_videos))
+        uploads = await db.execute(INTERRUPTED_SQL, INTERRUPTED_MESSAGES)
         await db.commit()
     except BaseException:
         await db.rollback()
         raise
-    return {'analyses': analyses.rowcount, 'generations': interrupted_jobs}
+    return {'analyses': analyses.rowcount, 'generations': interrupted_jobs, 'uploads': uploads.rowcount}
 
 
 class TaskService:
@@ -135,14 +142,15 @@ class TaskService:
 
     async def get_active_tasks(self) -> List[dict]:
         """
-        Get all currently running tasks (analysis + generation), the cancelled
-        ones that are still stopping included.
+        Get all currently running tasks (analysis, generation, upload), the
+        cancelled ones that are still stopping included.
 
         Returns list of unified task objects with:
-        - id: task ID (video_id for analysis, job_id for generation)
-        - type: 'analysis' | 'generation'
+        - id: task ID (video_id for analysis, job_id for generation, upload id)
+        - type: 'analysis' | 'generation' | 'upload'
         - video_id, video_name, status, progress, current_step, started_at
         - For generation: thumbnails_generated, total_thumbnails
+        - For upload: bytes_sent, bytes_total
         """
         from services.generation_service import STOPPING_JOB_SQL
 
@@ -211,13 +219,37 @@ class TaskService:
                     'total_thumbnails': row[5]
                 })
 
+        # 3. Uploads to YouTube. A cancelled one is 'stopping' until the worker
+        # stops it at its next chunk
+        async with self.db.execute(
+            """
+            SELECT u.id, u.video_id, v.filename, u.status, u.bytes_sent, u.bytes_total, u.created_at
+            FROM youtube_uploads u JOIN videos v ON v.id = u.video_id
+            WHERE u.status IN ('uploading', 'stopping', 'processing')
+            ORDER BY u.created_at DESC
+            """
+        ) as cursor:
+            for row in await cursor.fetchall():
+                tasks.append({
+                    'id': row[0],
+                    'type': 'upload',
+                    'video_id': row[1],
+                    'video_name': row[2],
+                    'status': row[3],
+                    'progress': row[4] * 100 // row[5] if row[5] else 0,
+                    'current_step': row[3],
+                    'started_at': row[6],
+                    'bytes_sent': row[4],
+                    'bytes_total': row[5]
+                })
+
         return tasks
 
     async def get_pending_tasks(self) -> List[dict]:
         """
         Get all pending tasks waiting to start.
 
-        Only generation jobs can be 'pending' - videos go directly
+        Generation jobs and uploads wait as 'pending'; videos go directly
         to 'analyzing' when analysis is triggered.
         """
         tasks = []
@@ -248,6 +280,24 @@ class TaskService:
                     'created_at': row[5]
                 })
 
+        async with self.db.execute(
+            """
+            SELECT u.id, u.video_id, v.filename, u.status, u.created_at
+            FROM youtube_uploads u JOIN videos v ON v.id = u.video_id
+            WHERE u.status = 'pending'
+            ORDER BY u.created_at ASC
+            """
+        ) as cursor:
+            for row in await cursor.fetchall():
+                tasks.append({
+                    'id': row[0],
+                    'type': 'upload',
+                    'video_id': row[1],
+                    'video_name': row[2],
+                    'status': row[3],
+                    'created_at': row[4]
+                })
+
         return tasks
 
     async def get_task_for_video(self, video_id: int) -> Optional[dict]:
@@ -255,7 +305,7 @@ class TaskService:
         Get the active task for a specific video (if any).
 
         Returns the first one found: its analysis, else its generation job
-        (running, stopping or queued).
+        (running, stopping or queued), else its upload.
         """
         tasks = await self.get_active_tasks() + await self.get_pending_tasks()
         return next((task for task in tasks if task['video_id'] == video_id), None)
@@ -265,8 +315,8 @@ class TaskService:
         How a task that left the lists ended.
 
         Args:
-            task_type: 'analysis' or 'generation'
-            task_id: video_id for analysis, job_id for generation
+            task_type: 'analysis', 'generation' or 'upload'
+            task_id: video_id for analysis, job_id for generation, upload id
 
         Returns:
             {'status': 'completed' | 'cancelled' | 'error', 'error_message': the
@@ -277,6 +327,8 @@ class TaskService:
             query = "SELECT analysis_outcome, error_message FROM videos WHERE id = ?"
         elif task_type == 'generation':
             query = "SELECT status, error_message FROM generation_jobs WHERE id = ?"
+        elif task_type == 'upload':
+            query = "SELECT status, error_message FROM youtube_uploads WHERE id = ?"
         else:
             raise ValueError(f"Unknown task type: {task_type}")
 
@@ -291,8 +343,8 @@ class TaskService:
         Cancel a task.
 
         Args:
-            task_type: 'analysis' or 'generation'
-            task_id: video_id for analysis, job_id for generation
+            task_type: 'analysis', 'generation' or 'upload'
+            task_id: video_id for analysis, job_id for generation, upload id
 
         Returns:
             True if cancelled successfully, False otherwise.
@@ -332,6 +384,16 @@ class TaskService:
             else:
                 logger.warning(f"Task generation:{task_id} could not be cancelled (not found or not in cancellable state)")
                 return False
+
+        elif task_type == 'upload':
+            from services import youtube_upload
+
+            # Only while YouTube does not have the video: it then keeps nothing
+            if await youtube_upload.cancel(self.db, task_id):
+                logger.info(f"Task upload:{task_id} cancelled successfully")
+                return True
+            logger.warning(f"Task upload:{task_id} could not be cancelled (not found or YouTube has the video)")
+            return False
 
         logger.warning(f"Unknown task type: {task_type}")
         return False

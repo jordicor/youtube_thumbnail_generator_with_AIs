@@ -6,7 +6,7 @@
   <img src="assets/readme/hero.jpg" alt="A frame from the video next to the thumbnail generated from it" width="900">
 </p>
 
-Point it at a folder of videos. It finds who appears in each one, picks their best frames, reads what the video is about and proposes thumbnails, titles and descriptions. Run it with cloud models, with local models on your own GPU, or with a mix of both.
+Point it at a folder of videos. It finds who appears in each one, picks their best frames, reads what the video is about and proposes thumbnails, titles and descriptions. Connect your YouTube channel and it sends them there, or uploads the video for you. Run it with cloud models, with local models on your own GPU, or with a mix of both.
 
 <table>
 <tr>
@@ -31,8 +31,9 @@ Point it at a folder of videos. It finds who appears in each one, picks their be
 - **Everyone who appears, sorted out for you.** It detects the people in each video on its own. The same person with a wig or a costume becomes a separate character, and faces that never move (paintings, posters) are flagged. Put one person or several in a thumbnail, rename them, merge them or create one from any frames.
 - **Ideas from what the video actually says.** It transcribes the video and writes thumbnail concepts from its content: scene, pose, expression, props and text. Add your own instructions, a style image or a title for the thumbnails to follow.
 - **Titles and descriptions too.** Several title styles (neutral, SEO, clickbait or your own), descriptions with chapter timestamps and hashtags, in the video's language or another one.
+- **Straight to your channel.** Connect your YouTube channel and the app works out which of your videos is which video on the channel. Change a video's title, description, thumbnail and release date from its page, or upload one that is not on YouTube yet. Nothing changes on YouTube until you have seen exactly what will change and confirmed it.
 - **Cloud, local, or both.** Draw with Gemini, OpenAI, Poe or Replicate, or with ComfyUI on your own GPU. Write ideas and texts with Claude, GPT, Gemini, Grok, OpenRouter, or with Ollama and llama.cpp locally. Transcribe with Whisper on your machine or with ElevenLabs. With everything local, nothing leaves your computer and nothing is paid per image.
-- **Made for whole channels.** A library of folders, analysis in the background, a task queue you can cancel, and a command line for batches.
+- **Made for whole channels.** A library of folders and of your channel's own videos, analysis and uploads in the background, a task queue you can cancel, and a command line for batches.
 
 ---
 
@@ -67,7 +68,7 @@ For each person, the app picks the face photos the image model will get: the cle
 
 Choose who should be in the thumbnail, in order, and where it happens: let the AI imagine a place, or recreate the one in the video (or in a photo you upload). Then choose how many thumbnails you want. Each one is a different idea: another scene, pose and text. Optional settings let you pick the expression, a style image, the titles to follow, your own instructions, or keep new ideas different from earlier ones.
 
-### 4. Pick, polish and publish
+### 4. Pick and polish
 
 <p align="center">
   <img src="assets/readme/thumbnails.jpg" alt="Gallery of generated thumbnails" width="850">
@@ -81,11 +82,39 @@ Browse the thumbnails, open them full size, download the ones you like or all of
 
 Titles and descriptions are written from the transcript. Star the titles you like and the next thumbnails will be designed around them.
 
+### 5. Send it to YouTube
+
+<p align="center">
+  <img src="assets/readme/youtube-channel.jpg" alt="The library showing the YouTube channel: upcoming releases, videos to send and videos without a thumbnail" width="850">
+  <br><sub>The channel as a source of the library: what comes out next, what is still to send and what would come out without a thumbnail.</sub>
+</p>
+
+Connect your channel and the app links each of your videos to the one on the channel, by the name of the file that was uploaded (you can link or unlink any of them by hand). The channel then opens in the library like one more folder: releases in the order they come out, the ones that would come out without a thumbnail flagged, and the videos with new thumbnails you have not sent yet marked *To send*.
+
+<p align="center">
+  <img src="assets/readme/youtube-tab.jpg" alt="YouTube tab of a video: a generated title chosen, with a preview of how it will look on YouTube" width="850">
+</p>
+
+In each video's **YouTube** tab, choose one of the generated titles or write your own, a description and a thumbnail, and change when a private video comes out. The preview shows how it will look on YouTube, next to what the video has there now.
+
+<p align="center">
+  <img src="assets/readme/youtube-review.jpg" alt="Review before sending: the old title and thumbnail next to the new ones" width="500">
+</p>
+
+Nothing is sent until you confirm the review. The app reads the video as YouTube has it at that moment, shows only what will change and changes only that: tags, category and everything else stay as they were. Every send is listed in the tab with what it changed.
+
+<p align="center">
+  <img src="assets/readme/youtube-upload.jpg" alt="Uploading a video that is not on the channel yet" width="850">
+</p>
+
+A video that is not on the channel yet is uploaded from the same tab, with its title, description, thumbnail, who sees it (private, unlisted, public or scheduled), playlist, language, category and tags, starting from what your channel usually uses. The upload runs in the background with its progress in **Tasks**, and once YouTube has the video it stays linked, ready for the next change.
+
 ---
 
 ## What people use it for
 
-- **Archive and re-upload channels:** old videos whose thumbnails were lost, like the story below.
+- **Archive and re-upload channels:** old videos whose thumbnails were lost, like the story below, uploaded again from the app.
+- **Channels that schedule ahead:** see which upcoming releases still have no thumbnail, and send one before they come out.
 - **Creators whose look has changed:** keep each video's thumbnail true to the video.
 - **Interviews, podcasts and duos:** several people in one thumbnail, each with their own photos.
 - **Sketch and character channels:** costumes and wigs become characters you can pick.
@@ -114,7 +143,7 @@ Each job has its own engine, chosen in **Settings**:
 
 Text models are reached through [Gran Sabio LLM](https://github.com/jordicor/GranSabio_LLM), so API keys and local servers are configured once there. When text and images share one GPU, Gran Sabio takes turns between them, and Settings can free a model's memory without stopping anything. Details in [ENGINES.md](ENGINES.md); ComfyUI setup and workflow profiles in [COMFYUI.md](COMFYUI.md).
 
-The video analysis always runs locally. A cloud engine only receives what its job needs: the ideas model gets the transcript and the chosen photos, the image model gets the idea and the chosen photos, and the titles model gets the transcript.
+The video analysis always runs locally. A cloud engine only receives what its job needs: the ideas model gets the transcript and the chosen photos, the image model gets the idea and the chosen photos, and the titles model gets the transcript. YouTube only gets what you confirm: the title, description or thumbnail you changed, or the video you chose to upload.
 
 ---
 
@@ -136,6 +165,7 @@ Videos, frames, faces, thumbnails and the database stay in your `output/` folder
 - **Likeness depends on the image model and the photos it gets.** Some results look exactly like the person, others are only close. The app scores every thumbnail so you can see the weak ones first; check the face before you publish.
 - **It stops instead of guessing.** A person without a face photo, or more photos than the model accepts, stops the job before anything is paid for; nothing is trimmed silently. If a provider refuses an image, the job stops there and shows the provider's reason. Falling back to another provider is an option you turn on.
 - **Face swap is off by default.** It helps a weak face but can change the expression. The original thumbnail is always kept.
+- **YouTube goes through your own Google project.** You create its OAuth client, and the daily API quota is that project's. When Google refuses something (quota used up, a permission it no longer accepts), the app shows Google's own reason. Automatic linking needs the local file to keep the name it was uploaded with; any other video can be linked by hand.
 - **Model licenses are their own.** InsightFace's pretrained models, including InSwapper, are released for non-commercial research use. Check the license of every model you download.
 
 ---
@@ -154,7 +184,7 @@ In 2023 I suggested re-uploading them as a digital archive. She agreed, as long 
 - Each thumbnail meant watching the video, finding good frames, upscaling, retouching and designing it in Canva.
 - Image AI existed, but could not keep her face.
 
-After three years of manual work, only 100 videos were up. When image models learned to keep a face from reference photos, I built the first version of this tool with Claude Code in 8 days (December 27, 2025 to January 4, 2026). It has kept growing since, around the same goal: thumbnails that look like the real person, for videos that already exist.
+After three years of manual work, only 100 videos were up. When image models learned to keep a face from reference photos, I built the first version of this tool with Claude Code in 8 days (December 27, 2025 to January 4, 2026). It has kept growing since, around the same goal: thumbnails that look like the real person, for videos that already exist. It now covers the last step too: it knows which archive video is which on the new channel, sends each thumbnail, title and description there, and uploads the videos that are not on it yet.
 
 ---
 
@@ -166,6 +196,7 @@ After three years of manual work, only 100 videos were up. When image models lea
 - **Redis** for the web interface's job queue (on Windows, Laragon, Docker or WSL).
 - **[Gran Sabio LLM](https://github.com/jordicor/GranSabio_LLM)** for the thumbnail ideas, titles and descriptions, with your cloud API keys or your local model servers.
 - **An image engine:** an API key for a cloud provider, or a ComfyUI server registered as a GPU resource in Gran Sabio ([COMFYUI.md](COMFYUI.md), [ENGINES.md](ENGINES.md)).
+- **Optional, for your channel:** a Google Cloud project with the YouTube Data API v3 enabled ([Connect your YouTube channel](#connect-your-youtube-channel)).
 - **An NVIDIA GPU** is recommended. Everything works on CPU, only much slower. Local image generation needs a GPU with enough memory for the model you choose.
 
 Windows 10/11 is the main target; Linux and macOS should work.
@@ -243,6 +274,28 @@ arq workers.main.WorkerSettings
 ```
 
 Open http://localhost:8057, add your video folder, and analyze. The interface is in English and Spanish.
+
+`JOB_TIMEOUT_ANALYSIS` is an execution safety limit in seconds (24 hours by default), starting when the worker takes the job. Time waiting in Redis is excluded; execution includes waits for shared local models, so this is not a CPU-time measurement. Timeouts appear as errors with their actual reason, and completed analysis stages remain cached for a retry.
+
+Cancellation is checked during scene detection, between frames and while waiting for portrait/body models. A native inference or transcription request already in progress can finish before the video is released. Cancellation does not start another transcription request, and a returned transcription is kept. Valid reference caches and already extracted frames are reused without waiting for another video's model pass. Analysis refuses library entries that share an output folder so one entry cannot overwrite another's results.
+
+### Connect your YouTube channel
+
+Optional, and only once:
+
+1. In the [Google Cloud Console](https://console.cloud.google.com/), create a project (or use one you have) and enable the **YouTube Data API v3**.
+2. Set up its OAuth consent screen and create an **OAuth client ID** of type *Desktop app*.
+3. Download the client's JSON and save it as `secrets.youtube_oauth_client.json` in the project folder, or point `YOUTUBE_CLIENT_SECRETS_FILE` in `.env` to it.
+4. With the app open at `http://localhost:8057` (Google only sends the permission back to the same computer), press **Connect to YouTube** in Settings › YouTube, choose your channel and allow the app.
+
+While the consent screen is in *Testing*, add your Google account as a test user. Google then lets the permission last 7 days and the app asks you to connect again; publishing the consent screen avoids it.
+
+<p align="center">
+  <img src="assets/readme/youtube-settings.jpg" alt="Settings, YouTube section: a connected channel and the defaults for new uploads" width="480">
+  <br><sub>A connected channel, and what every new upload to it starts with.</sub>
+</p>
+
+Disconnecting a channel in Settings makes the app forget its permission; links between your videos and the channel's are kept.
 
 ---
 

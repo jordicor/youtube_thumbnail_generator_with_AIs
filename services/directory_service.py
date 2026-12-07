@@ -16,6 +16,7 @@ import aiosqlite
 import orjson
 
 from i18n.i18n import translate as t
+from services.youtube_videos import LINKED_SQL, PENDING_SQL
 
 logger = logging.getLogger(__name__)
 
@@ -30,8 +31,16 @@ VIDEO_STATUS_GROUPS = {
 }
 _GROUP_BY_STATUS = {status: group for group, statuses in VIDEO_STATUS_GROUPS.items() for status in statuses}
 
+# Every visible video is also linked to a channel video or not, and a linked one
+# may have thumbnails YouTube has not got (services/youtube_videos.py)
+YOUTUBE_FILTERS = {
+    'youtube_linked': LINKED_SQL,
+    'youtube_pending': PENDING_SQL,
+    'youtube_unlinked': f"NOT {LINKED_SQL}",
+}
+
 # 'all' is every visible video; 'hidden' is every hidden video, whatever its status
-LIBRARY_FILTERS = ('all', *VIDEO_STATUS_GROUPS, 'hidden')
+LIBRARY_FILTERS = ('all', *VIDEO_STATUS_GROUPS, 'hidden', *YOUTUBE_FILTERS)
 
 LIBRARY_SORTS = {
     'recent': "v.created_at DESC, v.id DESC",
@@ -526,18 +535,20 @@ class DirectoryService:
         Count a directory's videos for every library filter.
 
         Every visible video belongs to exactly one status group, so the group
-        counts add up to 'all'. Hidden videos only count in 'hidden'.
+        counts add up to 'all', and so do linked and unlinked ('youtube_pending'
+        is some of the linked ones). Hidden videos only count in 'hidden'.
         """
         where, params = self._library_where(directory_id, None, search)
         query = f"""
-            SELECT v.status, COALESCE(v.is_hidden, FALSE) AS hidden, COUNT(*)
+            SELECT v.status, COALESCE(v.is_hidden, FALSE) AS hidden, {LINKED_SQL} AS linked,
+                   {PENDING_SQL} AS pending, COUNT(*)
             FROM videos v
             WHERE {where}
-            GROUP BY v.status, hidden
+            GROUP BY v.status, hidden, linked, pending
         """
         counts = dict.fromkeys(LIBRARY_FILTERS, 0)
         async with self.db.execute(query, params) as cursor:
-            for status, hidden, count in await cursor.fetchall():
+            for status, hidden, linked, pending, count in await cursor.fetchall():
                 if hidden:
                     counts['hidden'] += count
                     continue
@@ -545,6 +556,9 @@ class DirectoryService:
                     raise ValueError(f"Video status {status!r} belongs to no library group")
                 counts['all'] += count
                 counts[_GROUP_BY_STATUS[status]] += count
+                counts['youtube_linked' if linked else 'youtube_unlinked'] += count
+                if pending:
+                    counts['youtube_pending'] += count
         return counts
 
     def _library_where(self, directory_id: int, filter_name: Optional[str], search: Optional[str]):
@@ -556,7 +570,9 @@ class DirectoryService:
             clauses.append("v.is_hidden = TRUE")
         elif filter_name is not None:
             clauses.append("(v.is_hidden = FALSE OR v.is_hidden IS NULL)")
-            if filter_name != 'all':
+            if filter_name in YOUTUBE_FILTERS:
+                clauses.append(YOUTUBE_FILTERS[filter_name])
+            elif filter_name != 'all':
                 statuses = VIDEO_STATUS_GROUPS[filter_name]
                 clauses.append(f"v.status IN ({','.join('?' * len(statuses))})")
                 params.extend(statuses)

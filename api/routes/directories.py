@@ -8,7 +8,9 @@ from fastapi import APIRouter, HTTPException, Query
 from typing import List, Optional
 from pydantic import BaseModel
 
+from api.routes.youtube import VideoYouTube
 from database.db import get_db
+from services import youtube_videos
 from services.directory_service import DirectoryService, MissingVideosError, LIBRARY_FILTERS, LIBRARY_SORTS
 from i18n.i18n import translate as t
 
@@ -63,6 +65,7 @@ class VideoInDirectoryResponse(BaseModel):
     created_at: str
     thumbnail_count: int
     person_count: int
+    youtube: Optional[VideoYouTube] = None
 
     class Config:
         from_attributes = True
@@ -77,6 +80,9 @@ class LibraryCounts(BaseModel):
     completed: int
     error: int
     hidden: int
+    youtube_linked: int
+    youtube_pending: int
+    youtube_unlinked: int
 
 
 class DirectoryVideosResponse(BaseModel):
@@ -243,7 +249,8 @@ async def get_directory_videos(
     Get one page of a directory's videos for the library.
 
     - **status**: Library filter: all, pending (incl. cancelled), processing,
-      analyzed, completed (has thumbnails), error or hidden
+      analyzed, completed (has thumbnails), error, hidden, youtube_linked
+      or youtube_unlinked
     - **search**: Text the filename must contain
     - **sort**: recent, name, duration or activity
     - **skip**: Offset for pagination
@@ -265,6 +272,7 @@ async def get_directory_videos(
         )
         counts = await service.count_library_videos(directory_id, search=search)
         dir_response = await _directory_response(service, directory)
+        youtube = await youtube_videos.library_state(db, videos)
 
     video_responses = []
     for v in videos:
@@ -277,7 +285,8 @@ async def get_directory_videos(
             error_message=v.get('error_message'),
             created_at=str(v['created_at']),
             thumbnail_count=v['thumbnail_count'],
-            person_count=v['person_count']
+            person_count=v['person_count'],
+            youtube=youtube.get(v['id'])
         ))
 
     return DirectoryVideosResponse(

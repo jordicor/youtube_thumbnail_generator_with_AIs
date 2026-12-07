@@ -147,7 +147,9 @@ def setting_frame(frames_dir: Path) -> str:
     sharp_reference = float(np.median(sharpness)) or 1.0
     members = [context.names.index(name) for name in names]
     seconds = context.seconds[members]
-    distances = np.abs(context.descriptors[members][:, None, :] - context.descriptors[members][None, :, :]).sum(axis=2)
+    from scipy.spatial.distance import cdist
+    descriptors = context.descriptors[members]
+    distances = cdist(descriptors, descriptors, metric="cityblock")
     typical = distances @ seconds / max(float(seconds.sum()), 1e-9)
     typical = typical / (float(typical.max()) or 1.0)
 

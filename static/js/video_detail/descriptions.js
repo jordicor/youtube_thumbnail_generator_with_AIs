@@ -257,6 +257,8 @@ export function display(descriptions, append = true) {
 export function updateCount() {
     const validDescriptions = state.descriptions.filter(d => d !== null);
     document.getElementById('descriptionsCount').textContent = validDescriptions.length > 0 ? validDescriptions.length : '';
+    // The YouTube tab offers them
+    document.dispatchEvent(new CustomEvent('descriptions:changed'));
 }
 
 // =========================================================================

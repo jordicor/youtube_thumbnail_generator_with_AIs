@@ -14,6 +14,7 @@ from typing import Optional
 from datetime import timedelta
 
 from arq.connections import RedisSettings
+from config import JOB_TIMEOUT_ANALYSIS, JOB_TIMEOUT_GENERATION
 
 logger = logging.getLogger(__name__)
 
@@ -72,12 +73,15 @@ class WorkerSettings:
     QUEUE_GENERATION: str = "arq:queue:generation"
 
     # Job timeouts (in seconds)
-    # Analysis can take up to 30 minutes for long videos
-    JOB_TIMEOUT_ANALYSIS: int = int(os.getenv("JOB_TIMEOUT_ANALYSIS", "3600"))  # 1 hour
+    # Execution safety limit, not time spent waiting in Redis.
+    JOB_TIMEOUT_ANALYSIS: int = JOB_TIMEOUT_ANALYSIS
 
     # Generation can take very long with many images and slow models
     # Default: 6 hours (21600 seconds) to handle large batches
-    JOB_TIMEOUT_GENERATION: int = int(os.getenv("JOB_TIMEOUT_GENERATION", "21600"))  # 6 hours
+    JOB_TIMEOUT_GENERATION: int = JOB_TIMEOUT_GENERATION
+
+    # An upload of a long video over a slow line takes hours
+    JOB_TIMEOUT_UPLOAD: int = int(os.getenv("JOB_TIMEOUT_UPLOAD", str(12 * 3600)))
 
     # Default timeout for other jobs
     JOB_TIMEOUT_DEFAULT: int = int(os.getenv("JOB_TIMEOUT_DEFAULT", "3600"))  # 1 hour

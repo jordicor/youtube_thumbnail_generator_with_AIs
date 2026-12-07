@@ -8,7 +8,7 @@ from fastapi import FastAPI, Request, Query
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import get_route_path
 from contextlib import asynccontextmanager
@@ -20,10 +20,12 @@ import sys
 ROOT_DIR = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT_DIR))
 
-from api.routes import videos, analysis, generation, thumbnails, events, directories, titles, tasks, people, settings
+from api.routes import videos, analysis, generation, thumbnails, events, directories, titles, tasks, people, settings, youtube
 from api.middleware.ip_filter import LANOnlyMiddleware
 from api.middleware.request_guard import RequestGuardMiddleware
 from database.db import init_db, close_db
+from database.db import get_db
+from services import youtube_service
 from config import (
     DEFAULT_FACE_REFERENCE_COUNT, SERVER_HOST, SERVER_PORT, DEBUG_MODE, CORS_ALLOWED_ORIGINS, CORS_ORIGIN_REGEX,
     OUTPUT_DIR,
@@ -212,6 +214,7 @@ app.include_router(events.router, prefix="/api/events", tags=["events"])
 app.include_router(titles.router, prefix="/api/titles", tags=["titles"])
 app.include_router(tasks.router, prefix="/api/tasks", tags=["tasks"])
 app.include_router(settings.router, prefix="/api/settings", tags=["settings"])
+app.include_router(youtube.router, prefix="/api/youtube", tags=["youtube"])
 
 
 # ============================================================================
@@ -267,6 +270,51 @@ async def edit_person(request: Request, video_id: int, person_id: int):
             "automatic_face_count": DEFAULT_FACE_REFERENCE_COUNT
         }
     )
+
+
+# ============================================================================
+# YOUTUBE CONNECTION PAGES
+# ============================================================================
+
+def _youtube_page(request: Request, connected: dict | None = None, error: str | None = None):
+    """The tab Google's consent page ran in: the channel connected, or why not."""
+    return templates.TemplateResponse(
+        request=request, name="youtube_oauth.html",
+        context={"connected": connected, "error": error},
+        status_code=200 if error is None else 400,
+    )
+
+
+@app.get("/youtube/connect", response_class=HTMLResponse)
+async def youtube_connect(request: Request):
+    """Send the browser to Google to pick a channel and let the app manage it."""
+    if not youtube_service.is_configured():
+        return _youtube_page(request, error=t('youtube.oauth.not_configured',
+                                              path=str(youtube_service.YOUTUBE_CLIENT_SECRETS_FILE)))
+    redirect = youtube_service.redirect_uri(str(request.base_url))
+    if redirect is None:
+        return _youtube_page(request, error=t('youtube.oauth.not_loopback',
+                                              url=f"http://localhost:{request.url.port or SERVER_PORT}/"))
+    try:
+        return RedirectResponse(youtube_service.start_connection(redirect), status_code=303)
+    except youtube_service.YouTubeError as error:
+        return _youtube_page(request, error=t('youtube.oauth.cannot_start', reason=str(error)))
+
+
+@app.get("/youtube/oauth", response_class=HTMLResponse)
+async def youtube_oauth(request: Request, state: str = "", code: str = "", error: str = ""):
+    """Google's answer: connect the channel the owner picked."""
+    if error:
+        message = t('youtube.oauth.denied') if error == "access_denied" else t('youtube.oauth.google_error', error=error)
+        return _youtube_page(request, error=message)
+    try:
+        async with get_db() as db:
+            channel = await youtube_service.finish_connection(db, state, code)
+    except youtube_service.ConnectionExpired:
+        return _youtube_page(request, error=t('youtube.oauth.expired'))
+    except youtube_service.YouTubeError as exception:
+        return _youtube_page(request, error=t('youtube.oauth.failed', reason=str(exception)))
+    return _youtube_page(request, connected=channel)
 
 
 # ============================================================================

@@ -59,6 +59,10 @@ arq>=0.26.0                # Async job queue for Redis
 # Environment management
 python-dotenv>=1.0.0       # Load .env files
 
+# YouTube channels (Settings > YouTube)
+google-api-python-client>=2.150.0  # YouTube Data API v3
+google-auth-oauthlib>=1.2.0        # Connecting a channel (OAuth for installed apps)
+
 # Face clustering (Phase 1)
 scikit-learn>=1.3.0        # DBSCAN clustering
 

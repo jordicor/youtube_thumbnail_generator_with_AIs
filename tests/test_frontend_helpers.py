@@ -43,9 +43,9 @@ const response = (status, body) => ({ status, json: async () => {
 """
 
 
-def function_source(name: str) -> str:
-    """A top-level function of app.js, from its declaration to its closing brace."""
-    match = re.search(rf"^(?:async )?function {name}\(.*?^}}\n", APP_JS.read_text(encoding="utf-8"), re.M | re.S)
+def function_source(name: str, path: Path = APP_JS) -> str:
+    """A top-level JavaScript function, from its declaration to its closing brace."""
+    match = re.search(rf"^(?:async )?function {name}\(.*?^}}\n", path.read_text(encoding="utf-8"), re.M | re.S)
     assert match, f"{name} not found in app.js"
     return match.group(0)
 
@@ -62,4 +62,45 @@ def test_server_dates_and_request_errors():
         env={"TZ": "America/New_York", "SystemRoot": r"C:\Windows", "PATH": str(Path(node).parent)},
     )
 
+    assert result.returncode == 0, result.stderr
+
+
+def test_youtube_form_defaults_and_cached_picker():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is not installed")
+    source = APP_JS.parent / "video_detail" / "youtube.js"
+    script = function_source("loadUploadOptions", source) + function_source("openPicker", source) + r"""
+const assert = require('node:assert/strict');
+const tab = {choice: {channelId: 'A'}, options: null};
+const defaults = {privacy: 'unlisted', category_id: '22', tags: ['vlog']};
+let loads = 0, listed = 0, warnings = 0;
+const window = {YouTube: {
+    uploadOptions: async () => {loads++; return {defaults};},
+    sync: async () => {throw new Error('offline');}
+}};
+const nodes = {youtubePicker: {classList: {add(){}}}, youtubePickerList: {}, youtubePickerSearch: {focus(){}}};
+const element = id => nodes[id];
+const t = key => key, escapeHtml = String;
+const ThumbnailApp = {showToast: () => {warnings++;}};
+const render = () => loadUploadOptions();
+const loadPicker = async () => {listed++;};
+(async () => {
+    await loadUploadOptions();
+    assert.equal(tab.choice.categoryId, '22');
+    tab.choice.privacy = 'private';
+    await loadUploadOptions();
+    assert.equal(tab.choice.privacy, 'private');
+    tab.choice = {channelId: 'A'}; // A fresh upload form after switching modes or canceling.
+    await loadUploadOptions();
+    assert.equal(loads, 1);
+    assert.equal(tab.choice.privacy, 'unlisted');
+    assert.equal(tab.choice.categoryId, '22');
+    await openPicker();
+    assert.equal(listed, 1);
+    assert.equal(warnings, 1);
+    assert.equal(nodes.youtubePickerSearch.disabled, false);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    result = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr

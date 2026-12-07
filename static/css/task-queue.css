@@ -211,6 +211,10 @@
     background-color: var(--warning);
 }
 
+.task-progress-fill.upload {
+    background-color: var(--success);
+}
+
 .task-progress-text {
     display: flex;
     justify-content: space-between;

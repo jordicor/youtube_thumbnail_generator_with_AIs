@@ -16,12 +16,13 @@ import * as Generation from './generation.js';
 import * as QueueIndicator from './queue-indicator.js';
 import * as People from './people.js';
 import * as References from './references.js';
+import * as YouTubeTab from './youtube.js';
 
 // =========================================================================
 // TABS
 // =========================================================================
 
-const TABS = ['generate', 'people', 'thumbnails', 'texts', 'transcript'];
+const TABS = ['generate', 'people', 'thumbnails', 'texts', 'transcript', 'youtube'];
 const DEFAULT_TAB = 'generate';
 
 /**
@@ -48,6 +49,9 @@ function switchTab(tab) {
     }
     history.replaceState(null, '', `#${tab}`);
     document.dispatchEvent(new CustomEvent('help:context'));
+    // YouTube is read only while its tab shows
+    if (tab === 'youtube') YouTubeTab.show();
+    else YouTubeTab.hide();
 }
 
 function setupTabs() {
@@ -94,6 +98,7 @@ async function loadVideoInfo() {
     // H7: Check response before parsing
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const video = await response.json();
+    state.video = video;
 
     const name = ThumbnailApp.formatVideoName(video.filename);
     const title = document.getElementById('videoTitle');
@@ -558,6 +563,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     initState(videoId);
     state.faceSwapMissing = container.dataset.faceSwapMissing;
+    YouTubeTab.init();
     setupTabs();
     setupHeaderActions();
 

@@ -17,6 +17,7 @@ ROOT_DIR = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT_DIR))
 
 from database.db import get_db
+from job_queue.settings import WorkerSettings as QueueSettings
 from services.analysis_service import ANALYSIS_RUNNING_STATES, AnalysisService
 from services.generation_service import (
     GenerationService,
@@ -49,17 +50,20 @@ def create_sync_analysis_cancellation_check(video_id: int, analysis_run: str):
     import sqlite3
     from config import DATABASE_PATH
 
+    cancelled = False
+
     def check() -> bool:
+        nonlocal cancelled
+        if cancelled:
+            return cancelled
         conn = sqlite3.connect(str(DATABASE_PATH), timeout=5)
         try:
             row = conn.execute(
                 "SELECT status, analysis_run FROM videos WHERE id = ?",
                 [video_id]
             ).fetchone()
-            return row is None or row[1] != analysis_run or row[0] not in ANALYSIS_RUNNING_STATES
-        except Exception as e:
-            logger.warning(f"Error in sync cancellation check for video {video_id}: {e}")
-            return False
+            cancelled = row is None or row[1] != analysis_run or row[0] not in ANALYSIS_RUNNING_STATES
+            return cancelled
         finally:
             conn.close()
 
@@ -118,7 +122,6 @@ async def analyze_video(
     clustering_min_samples: int = 3,
     refresh_references: bool = False,
     expected_reference_revision: Optional[int] = None,
-    **kwargs  # Ignore arq internal params like _job_timeout
 ) -> dict:
     """
     Background task for full video analysis.
@@ -149,7 +152,7 @@ async def analyze_video(
     logger.info(f"[Job {job_id}] Starting analysis for video {video_id}")
 
     async with get_db() as db:
-        service = AnalysisService(db)
+        service = AnalysisService(db, analysis_run=analysis_run)
         video = await service.get_video(video_id)
         if not video:
             logger.error(f"[Job {job_id}] Video {video_id} not found")
@@ -168,31 +171,32 @@ async def analyze_video(
             return {"status": "skipped", "video_id": video_id}
 
     try:
-        async with get_db() as db:
-            service = AnalysisService(db)
+        async with asyncio.timeout(QueueSettings.JOB_TIMEOUT_ANALYSIS):
+            async with get_db() as db:
+                service = AnalysisService(db, analysis_run=analysis_run)
 
-            if reset:
-                await service.reset_analysis(video_id)
+                if reset:
+                    await service.reset_analysis(video_id)
 
-            # Create sync cancellation check for use during analysis
-            cancellation_check = create_sync_analysis_cancellation_check(video_id, analysis_run)
+                # Create sync cancellation check for use during analysis
+                cancellation_check = create_sync_analysis_cancellation_check(video_id, analysis_run)
 
-            await service.run_full_analysis(
-                video_id=video_id,
-                force_scenes=reset or force_scenes,
-                force_faces=reset or force_faces,
-                force_clustering=reset or force_clustering,
-                force_transcription=reset or force_transcription,
-                clustering_eps=clustering_eps,
-                clustering_min_samples=clustering_min_samples,
-                refresh_references=refresh_references,
-                expected_reference_revision=expected_reference_revision,
-                cancellation_check=cancellation_check
-            )
+                await service.run_full_analysis(
+                    video_id=video_id,
+                    force_scenes=reset or force_scenes,
+                    force_faces=reset or force_faces,
+                    force_clustering=reset or force_clustering,
+                    force_transcription=reset or force_transcription,
+                    clustering_eps=clustering_eps,
+                    clustering_min_samples=clustering_min_samples,
+                    refresh_references=refresh_references,
+                    expected_reference_revision=expected_reference_revision,
+                    cancellation_check=cancellation_check
+                )
 
         # Get final status
         async with get_db() as db:
-            service = AnalysisService(db)
+            service = AnalysisService(db, analysis_run=analysis_run)
             video = await service.get_video(video_id)
             final_status = video.get("status", "error") if video else "error"
             error_message = video.get("error_message") if video else None
@@ -207,10 +211,20 @@ async def analyze_video(
             logger.error(f"[Job {job_id}] Analysis failed for video {video_id}: {error_message}")
             return {"status": "error", "video_id": video_id, "error": error_message}
 
+    except InterruptedError:
+        return cancelled_result("analysis", video_id, job_id)
+
+    except TimeoutError:
+        error_msg = f"Analysis exceeded its {QueueSettings.JOB_TIMEOUT_ANALYSIS}-second execution limit. Queue waiting is not included; completed stages are saved."
+        logger.error(f"[Job {job_id}] {error_msg}")
+        async with get_db() as db:
+            await AnalysisService(db, analysis_run=analysis_run).interrupt_analysis(video_id, analysis_run, error_msg)
+        return {"status": "error", "video_id": video_id, "error": error_msg}
+
     except asyncio.CancelledError:
         # arq timeouts and shutdowns cancel the coroutine: the analysis is left half done
         async with get_db() as db:
-            await AnalysisService(db).interrupt_analysis(video_id, analysis_run)
+            await AnalysisService(db, analysis_run=analysis_run).interrupt_analysis(video_id, analysis_run)
         raise
 
     except Exception as e:
@@ -220,7 +234,7 @@ async def analyze_video(
         # Update video status to error
         try:
             async with get_db() as db:
-                service = AnalysisService(db)
+                service = AnalysisService(db, analysis_run=analysis_run)
                 await service.update_video_status(video_id, "error", error_msg)
         except Exception:
             pass
@@ -230,7 +244,7 @@ async def analyze_video(
     finally:
         # However it ended, this analysis no longer owns the video
         async with get_db() as db:
-            await AnalysisService(db).release_analysis(video_id, analysis_run)
+            await AnalysisService(db, analysis_run=analysis_run).release_analysis(video_id, analysis_run)
 
 
 async def run_generation(
@@ -396,3 +410,30 @@ async def run_generation(
             job = await service.get_job(job_id)
             if job and job['status'] == 'cancelled':
                 await service.update_job_status(job_id, 'cancelled')
+
+
+async def upload_to_youtube(ctx: dict, upload_id: int) -> dict:
+    """
+    Background task that uploads a video to YouTube (services/youtube_upload.py).
+
+    The upload writes its progress and outcome in youtube_uploads; arq is only
+    told whether it failed. Registered with max_tries=1: never retried.
+    """
+    from services import youtube_upload
+
+    arq_job_id = ctx.get("job_id", "unknown")
+    logger.info(f"[arq:{arq_job_id}] Starting upload {upload_id}")
+    try:
+        async with get_db() as db:
+            await youtube_upload.run(db, upload_id)
+            upload = await youtube_upload.get(db, upload_id)
+    except asyncio.CancelledError:
+        # arq timeouts and shutdowns cancel the coroutine
+        async with get_db() as db:
+            await youtube_upload.interrupted(db, upload_id)
+        raise
+    except Exception:
+        logger.exception(f"[arq:{arq_job_id}] Upload {upload_id} failed")
+        raise
+    logger.info(f"[arq:{arq_job_id}] Upload {upload_id} ended {upload['status']}")
+    return {"status": upload["status"], "upload_id": upload_id}

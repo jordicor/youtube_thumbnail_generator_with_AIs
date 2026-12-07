@@ -29,6 +29,8 @@ def isolated_runtime_paths(monkeypatch, tmp_path):
     paths = {
         "OUTPUT_DIR": tmp_path / "isolated_output",
         "DATABASE_PATH": tmp_path / "isolated_database" / "thumbnails.db",
+        # The owner's YouTube OAuth client: tests that connect bring their own
+        "YOUTUBE_CLIENT_SECRETS_FILE": tmp_path / "isolated_youtube_oauth_client.json",
     }
     project_dir = str(ROOT_DIR)
     for module in list(sys.modules.values()):
@@ -224,7 +226,7 @@ async def app(test_db: aiosqlite.Connection):
     from unittest.mock import patch, AsyncMock
     from contextlib import asynccontextmanager, ExitStack
     from api.main import app as fastapi_app
-    from api.routes import videos, analysis, generation, thumbnails, events, directories, titles, tasks, people, settings
+    from api.routes import videos, analysis, generation, thumbnails, events, directories, titles, tasks, people, settings, youtube
 
     # Create a mock for get_db that returns our test_db
     @asynccontextmanager
@@ -234,8 +236,9 @@ async def app(test_db: aiosqlite.Connection):
     # Patch route imports explicitly; imports may be cached between test cases.
     with ExitStack() as stack:
         stack.enter_context(patch('database.db.get_db', mock_get_db))
-        for module in (videos, analysis, generation, thumbnails, events, directories, titles, tasks, people, settings):
+        for module in (videos, analysis, generation, thumbnails, events, directories, titles, tasks, people, settings, youtube):
             stack.enter_context(patch.object(module, 'get_db', mock_get_db))
+        stack.enter_context(patch('api.main.get_db', mock_get_db))
         stack.enter_context(patch('api.main.init_db', new_callable=AsyncMock))
         stack.enter_context(patch('api.main.close_db', new_callable=AsyncMock))
         mock_health = stack.enter_context(

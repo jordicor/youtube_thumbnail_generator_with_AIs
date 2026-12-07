@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 import orjson
 
-from utils import read_image
+from utils import read_image, analysis_model_lock, check_analysis_cancelled
 
 VERSION = 3
 MODEL_DIR = Path(__file__).resolve().parents[1] / "models"
@@ -135,17 +135,20 @@ def _rank(assessment):
 
 def enrich_portraits(output_dir, video_path, cancellation_check=None):
     """Reuse identity detections; add expression, look and temporal measurements."""
-    import mediapipe as mp
     from services.face_selection import expression_label
 
     output_dir, video_path = Path(output_dir), Path(video_path)
     path = output_dir / "faces.json"
-    with _lock:
+    check_analysis_cancelled(cancellation_check)
+    if orjson.loads(path.read_bytes()).get("portrait_reference_version") == VERSION:
+        return
+    with analysis_model_lock(_lock, cancellation_check):
         original = path.read_bytes()
         data = orjson.loads(original)
         faces = data["all_faces"]
         if data.get("portrait_reference_version") == VERSION:
             return
+        import mediapipe as mp
         _check_model(MODEL_PATH, MODEL_SHA256)
         _check_model(SEGMENTER_PATH, SEGMENTER_SHA256)
         scenes = {s["index"]: s for s in orjson.loads((output_dir / "scenes.json").read_bytes())["scenes"]}
@@ -164,6 +167,7 @@ def enrich_portraits(output_dir, video_path, cancellation_check=None):
                     raise InterruptedError("Portrait analysis cancelled.")
                 frame = read_image(output_dir / "frames" / name)
                 for face in members:
+                    check_analysis_cancelled(cancellation_check)
                     portrait = face["portrait_quality"]
                     # Issues of the face detection; expression problems are judged at selection
                     portrait["issues"] = list(portrait.pop("base_issues", portrait["issues"]))
@@ -189,6 +193,7 @@ def enrich_portraits(output_dir, video_path, cancellation_check=None):
                                if scene["start_frame"] <= number + delta < scene["end_frame"]]
                     neighbors = []
                     for offset in offsets:
+                        check_analysis_cancelled(cancellation_check)
                         capture.set(cv2.CAP_PROP_POS_FRAMES, offset)
                         ok, frame = capture.read()
                         if not ok:

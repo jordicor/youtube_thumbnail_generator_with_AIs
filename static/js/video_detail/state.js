@@ -15,6 +15,7 @@ const STORAGE_KEY_GENERATION_JOB = 'videoDetail_generationJob';
 export const state = {
     // Core identifiers
     videoId: null,
+    video: null,                   // The video as GET /api/videos/{id} gives it
     currentJobId: null,
 
     // Clusters state

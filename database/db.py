@@ -667,6 +667,10 @@ async def _run_migrations(db: aiosqlite.Connection) -> None:
         await db.commit()
         print("Migration: analysis_outcome column added successfully")
 
+    if 'clustering_inputs' not in column_names:
+        await db.execute("ALTER TABLE videos ADD COLUMN clustering_inputs TEXT")
+        await db.commit()
+
     # Migration 26: Identify a generation's executor so worker recovery preserves live CLI jobs.
     async with db.execute("PRAGMA table_info(generation_jobs)") as cursor:
         column_names = [col[1] for col in await cursor.fetchall()]
@@ -675,6 +679,139 @@ async def _run_migrations(db: aiosqlite.Connection) -> None:
         await db.execute("ALTER TABLE generation_jobs ADD COLUMN executor_pid INTEGER")
         await db.execute("ALTER TABLE generation_jobs ADD COLUMN executor_started_at REAL")
         await db.commit()
+
+    # Migration 27: The owner's connected YouTube channels (see services/youtube_service.py)
+    await db.execute("""
+        CREATE TABLE IF NOT EXISTS youtube_channels (
+            channel_id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            handle TEXT,
+            thumbnail_url TEXT,
+            uploads_playlist_id TEXT NOT NULL,
+            long_uploads_status TEXT,
+            subscriber_count INTEGER,
+            video_count INTEGER,
+            credentials TEXT NOT NULL,
+            connected_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            refreshed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    await db.commit()
+
+    # Migration 28: The channels' uploads and the links of local videos to them
+    # (see services/youtube_videos.py)
+    async with db.execute("PRAGMA table_info(youtube_channels)") as cursor:
+        column_names = [col[1] for col in await cursor.fetchall()]
+    if 'videos_synced_at' not in column_names:
+        await db.execute("ALTER TABLE youtube_channels ADD COLUMN videos_synced_at TIMESTAMP")
+    await db.execute("""
+        CREATE TABLE IF NOT EXISTS youtube_videos (
+            youtube_video_id TEXT PRIMARY KEY,
+            channel_id TEXT NOT NULL REFERENCES youtube_channels(channel_id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            privacy_status TEXT NOT NULL,
+            publish_at TEXT,
+            published_at TEXT,
+            file_name TEXT,
+            thumbnail_url TEXT
+        )
+    """)
+    await db.execute("""
+        CREATE TABLE IF NOT EXISTS youtube_links (
+            video_id INTEGER PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
+            channel_id TEXT,
+            youtube_video_id TEXT UNIQUE,
+            linked_by TEXT NOT NULL CHECK (linked_by IN ('file_name', 'owner')),
+            linked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    await db.execute("CREATE INDEX IF NOT EXISTS idx_youtube_videos_channel ON youtube_videos(channel_id)")
+    await db.commit()
+
+    # Migration 29: What the app sent to linked channel videos (see services/youtube_publish.py)
+    await db.execute("""
+        CREATE TABLE IF NOT EXISTS youtube_sends (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+            youtube_video_id TEXT NOT NULL,
+            changes TEXT NOT NULL,
+            sent_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    await db.execute("CREATE INDEX IF NOT EXISTS idx_youtube_sends_video ON youtube_sends(video_id)")
+    await db.commit()
+
+    # Migration 30: Uploads of local videos to a channel (see services/youtube_upload.py):
+    # the uploads, each channel's upload defaults and links made by an upload
+    await db.execute("""
+        CREATE TABLE IF NOT EXISTS youtube_uploads (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+            channel_id TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending'
+                CHECK (status IN ('pending', 'uploading', 'stopping', 'processing', 'completed', 'cancelled', 'error')),
+            request TEXT NOT NULL,
+            bytes_sent INTEGER NOT NULL DEFAULT 0,
+            bytes_total INTEGER,
+            youtube_video_id TEXT,
+            error_message TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    await db.execute("CREATE INDEX IF NOT EXISTS idx_youtube_uploads_video ON youtube_uploads(video_id)")
+    async with db.execute("PRAGMA table_info(youtube_channels)") as cursor:
+        column_names = [col[1] for col in await cursor.fetchall()]
+    if 'upload_defaults' not in column_names:
+        await db.execute("ALTER TABLE youtube_channels ADD COLUMN upload_defaults TEXT")
+    async with db.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'youtube_links'") as cursor:
+        links_sql = (await cursor.fetchone())[0]
+    if "'upload'" not in links_sql:
+        # SQLite cannot change a CHECK constraint: the table is rebuilt
+        await db.execute("""
+            CREATE TABLE youtube_links_new (
+                video_id INTEGER PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
+                channel_id TEXT,
+                youtube_video_id TEXT UNIQUE,
+                linked_by TEXT NOT NULL CHECK (linked_by IN ('file_name', 'owner', 'upload')),
+                linked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        await db.execute("INSERT INTO youtube_links_new SELECT video_id, channel_id, youtube_video_id, linked_by, linked_at FROM youtube_links")
+        await db.execute("DROP TABLE youtube_links")
+        await db.execute("ALTER TABLE youtube_links_new RENAME TO youtube_links")
+    await db.commit()
+
+    # An interrupted final chunk may have created a video without returning its ID.
+    async with db.execute("PRAGMA table_info(youtube_uploads)") as cursor:
+        upload_columns = [column[1] for column in await cursor.fetchall()]
+    if "final_chunk_pending" not in upload_columns:
+        await db.execute("ALTER TABLE youtube_uploads ADD COLUMN final_chunk_pending INTEGER NOT NULL DEFAULT 0")
+        await db.execute("""
+            UPDATE youtube_uploads SET final_chunk_pending = 1,
+                status = CASE WHEN status = 'cancelled' THEN 'error' ELSE status END,
+                error_message = CASE WHEN status IN ('error', 'cancelled')
+                    THEN 'Check this previous upload in YouTube Studio before uploading again.'
+                    ELSE error_message END
+            WHERE status IN ('uploading', 'stopping', 'error', 'cancelled') AND youtube_video_id IS NULL
+              AND bytes_total - bytes_sent <= 16777216
+        """)
+        await db.commit()
+
+    async with db.execute("PRAGMA table_info(youtube_videos)") as cursor:
+        if "duration_seconds" not in [column[1] for column in await cursor.fetchall()]:
+            await db.execute("ALTER TABLE youtube_videos ADD COLUMN duration_seconds REAL")
+    async with db.execute("PRAGMA table_info(youtube_links)") as cursor:
+        if "uploaded_at" not in [column[1] for column in await cursor.fetchall()]:
+            await db.execute("ALTER TABLE youtube_links ADD COLUMN uploaded_at TEXT")
+            await db.execute("""
+                UPDATE youtube_links SET uploaded_at = COALESCE((
+                    SELECT CASE WHEN datetime(y.published_at) > datetime(youtube_links.linked_at)
+                        THEN youtube_links.linked_at ELSE y.published_at END
+                    FROM youtube_videos y WHERE y.youtube_video_id = youtube_links.youtube_video_id
+                ), linked_at) WHERE youtube_video_id IS NOT NULL
+            """)
+    await db.commit()
 
     from database.reference_migration import migrate_visual_references
     await migrate_visual_references(db)

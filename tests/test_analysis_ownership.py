@@ -124,6 +124,7 @@ def test_the_cancellation_check_stops_an_analysis_that_lost_its_video(tmp_path, 
     # Cancelled by the user, taken by another analysis, freed by a worker start
     for status, run in [("cancelled", "mine"), ("analyzing_faces", "another"), ("pending", None)]:
         store("UPDATE videos SET status = ?, analysis_run = ?", [status, run])
+        check = tasks.create_sync_analysis_cancellation_check(1, "mine")
         assert check() is True, (status, run)
     store("DELETE FROM videos")
     assert check() is True
@@ -180,7 +181,7 @@ async def test_an_interrupted_analysis_frees_its_video(test_db, worker, monkeypa
     with pytest.raises(asyncio.CancelledError):
         await worker.analyze_video({}, video, run)
 
-    assert await video_row(test_db, video) == ("pending", None, None)
+    assert await video_row(test_db, video) == ("error", None, None)
     async with test_db.execute("SELECT error_message FROM videos WHERE id = ?", [video]) as cursor:
         assert (await cursor.fetchone())[0] == ANALYSIS_INTERRUPTED_MESSAGE
 
@@ -222,7 +223,7 @@ async def test_interruption_keeps_analysis_owned_until_its_thread_stops(test_db,
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(running, 2)
 
-    assert await video_row(test_db, video) == ("pending", None, None)
+    assert await video_row(test_db, video) == ("error", None, None)
     assert await TaskService(test_db).get_task_outcome("analysis", video) == {
         "status": "error", "error_message": ANALYSIS_INTERRUPTED_MESSAGE,
     }
@@ -440,9 +441,9 @@ async def test_a_worker_start_frees_what_the_stopped_worker_left(test_db):
     await insert_job(test_db, again, again_cluster, "prompting", 30)
     await test_db.commit()
 
-    assert await release_interrupted_tasks(test_db) == {"analyses": 1, "generations": 2}
+    assert await release_interrupted_tasks(test_db) == {"analyses": 1, "generations": 2, "uploads": 0}
 
-    assert await video_row(test_db, running) == ("pending", None, None)
+    assert await video_row(test_db, running) == ("error", None, None)
     async with test_db.execute("SELECT error_message FROM videos WHERE id = ?", [running]) as cursor:
         assert (await cursor.fetchone())[0] == ANALYSIS_INTERRUPTED_MESSAGE
     # Still in the queue: the worker will run it
@@ -460,3 +461,107 @@ async def test_a_worker_start_frees_what_the_stopped_worker_left(test_db):
         assert (await cursor.fetchone())[0] == "pending"
     assert (await video_row(test_db, waiting))[0] == "generating"
     assert (await video_row(test_db, again))[0] == "completed"
+
+
+@pytest.mark.parametrize("new_status", ["analyzing_faces", "analyzed", "error"])
+async def test_an_accepted_cancellation_cannot_be_overwritten(test_db, new_status):
+    from services.analysis_service import AnalysisCancelledError
+
+    video = await insert_video(test_db, "cancel-race.mp4", "pending")
+    service = AnalysisService(test_db)
+    run = await service.claim_analysis(video)
+    await service.start_analysis_run(video, run, "analyzing_scenes")
+    assert await TaskService(test_db).cancel_task("analysis", video)
+    with pytest.raises(AnalysisCancelledError):
+        await AnalysisService(test_db, analysis_run=run).update_video_status(video, new_status)
+    assert await video_row(test_db, video) == ("cancelled", run, "pending")
+
+
+async def test_an_old_run_cannot_publish_over_its_replacement(test_db):
+    from services.analysis_service import AnalysisCancelledError
+
+    video = await insert_video(test_db, "owner-race.mp4", "pending")
+    current = await AnalysisService(test_db).claim_analysis(video)
+    with pytest.raises(AnalysisCancelledError):
+        await AnalysisService(test_db, analysis_run="old-run").update_video_status(video, "error", "Stale error")
+    assert (await video_row(test_db, video))[1] == current
+
+
+async def test_execution_timeout_is_visible_and_does_not_claim_the_worker_died(test_db, worker, monkeypatch):
+    video = await insert_video(test_db, "timeout.mp4", "pending")
+    run = await AnalysisService(test_db).claim_analysis(video)
+    monkeypatch.setattr(worker.QueueSettings, "JOB_TIMEOUT_ANALYSIS", 0.02)
+
+    async def slow_analysis(self, video_id, **kwargs):
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(AnalysisService, "run_full_analysis", slow_analysis)
+    result = await worker.analyze_video({}, video, run)
+    assert result["status"] == "error"
+    assert "execution limit" in result["error"] and "worker stopped" not in result["error"]
+    assert await video_row(test_db, video) == ("error", None, None)
+    assert (await TaskService(test_db).get_task_outcome("analysis", video))["error_message"] == result["error"]
+
+
+async def test_shutdown_signals_the_running_stage_before_releasing_ownership(test_db, worker, monkeypatch):
+    import time
+    from services import analysis_service as analysis
+
+    video = await insert_video(test_db, "cooperative.mp4", "pending")
+    run = await AnalysisService(test_db).claim_analysis(video)
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    stopped = threading.Event()
+
+    def cooperative_scene(path, output, cancellation_check):
+        loop.call_soon_threadsafe(started.set)
+        while not cancellation_check():
+            time.sleep(0.001)
+        stopped.set()
+        raise InterruptedError("Stopped inside the scene loop")
+
+    monkeypatch.setattr(analysis, "process_video_scenes", cooperative_scene)
+    running = asyncio.create_task(worker.analyze_video({}, video, run))
+    await asyncio.wait_for(started.wait(), 2)
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(running, 2)
+    assert stopped.is_set()
+    assert await video_row(test_db, video) == ("error", None, None)
+
+
+@pytest.mark.parametrize("stage", ["process_video_scenes", "process_faces", "transcribe_video"])
+async def test_cancelled_stage_is_not_reported_as_a_stage_failure(test_db, worker, monkeypatch, stage):
+    from services import analysis_service as analysis
+
+    video = await insert_video(test_db, "cancel-stage.mp4", "pending")
+    run = await AnalysisService(test_db).claim_analysis(video)
+    monkeypatch.setattr(analysis, "process_video_scenes", lambda *args: (True, []))
+    monkeypatch.setattr(analysis, "process_faces", lambda *args: SimpleNamespace(all_faces=[]))
+    monkeypatch.setattr(analysis, "transcribe_video", lambda *args: "")
+
+    def interrupted(*args):
+        raise InterruptedError("Cancelled during work")
+
+    monkeypatch.setattr(analysis, stage, interrupted)
+    result = await worker.analyze_video({}, video, run)
+    assert result["status"] == "cancelled"
+    assert await TaskService(test_db).get_task_outcome("analysis", video) == {
+        "status": "cancelled", "error_message": None,
+    }
+
+
+async def test_shared_output_is_protected_before_reanalysis_deletes_anything(test_db):
+    from pathlib import Path
+    import config
+    from utils import VideoOutput
+
+    first = await insert_video(test_db, "copy.mp4", "analyzed")
+    await insert_video(test_db, "copy.mkv", "analyzed")
+    output = VideoOutput(Path("copy.mp4"), config.OUTPUT_DIR)
+    output.setup()
+    saved = output.frames_dir / "existing.jpg"
+    saved.write_bytes(b"Existing frame used by both entries")
+    with pytest.raises(ValueError, match="output is shared"):
+        await AnalysisService(test_db).reset_analysis(first)
+    assert saved.read_bytes() == b"Existing frame used by both entries"

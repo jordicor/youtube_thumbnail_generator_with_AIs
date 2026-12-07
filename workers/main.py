@@ -20,7 +20,7 @@ from arq import func
 from arq.connections import RedisSettings
 
 from job_queue.settings import get_arq_redis_settings, WorkerSettings as WS
-from workers.tasks import analyze_video, run_generation
+from workers.tasks import analyze_video, run_generation, upload_to_youtube
 
 # Configure logging
 logging.basicConfig(
@@ -52,10 +52,11 @@ async def startup(ctx: dict) -> None:
     # stopped. A generation running directly in the CLI keeps its video.
     async with get_db() as db:
         interrupted = await release_interrupted_tasks(db)
-    if interrupted['analyses'] or interrupted['generations']:
+    if interrupted['analyses'] or interrupted['generations'] or interrupted['uploads']:
         logger.warning(
-            f"The previous worker left {interrupted['analyses']} analysis(es) and "
-            f"{interrupted['generations']} generation job(s) unfinished; their videos are free again"
+            f"The previous worker left {interrupted['analyses']} analysis(es), "
+            f"{interrupted['generations']} generation job(s) and {interrupted['uploads']} upload(s) "
+            f"unfinished; their videos are free again"
         )
 
     logger.info("Worker startup complete")
@@ -94,8 +95,12 @@ class WorkerSettings:
 
     # Task functions to register
     functions = [
-        analyze_video,
+        # The analysis handles its own deadline so it can report a timeout accurately.
+        # Allow time to stop an already-running native or provider operation safely.
+        func(analyze_video, timeout=WS.JOB_TIMEOUT_ANALYSIS + 1200),
         func(run_generation, timeout=WS.JOB_TIMEOUT_GENERATION),
+        # Never tried twice: a second try could leave two copies on the channel
+        func(upload_to_youtube, timeout=WS.JOB_TIMEOUT_UPLOAD, max_tries=1),
     ]
 
     # Redis connection settings
@@ -107,7 +112,7 @@ class WorkerSettings:
 
     # Worker behavior
     max_jobs = WS.MAX_CONCURRENT_JOBS  # Max concurrent jobs (default: 2)
-    job_timeout = WS.JOB_TIMEOUT_DEFAULT  # Default timeout (10 min)
+    job_timeout = WS.JOB_TIMEOUT_DEFAULT
     max_tries = WS.MAX_RETRIES + 1  # Total attempts (retries + 1)
     health_check_interval = WS.HEALTH_CHECK_INTERVAL
 

@@ -23,7 +23,7 @@ async def get_active_tasks():
     """
     Get all currently active (running) tasks.
 
-    Returns both analysis and generation tasks in progress.
+    Returns the analysis, generation and upload tasks in progress.
     """
     try:
         async with get_db() as db:
@@ -67,7 +67,7 @@ async def get_video_task(video_id: int):
 
 @router.get("/{task_type}/{task_id}/outcome")
 async def get_task_outcome(
-    task_type: Literal["analysis", "generation"],
+    task_type: Literal["analysis", "generation", "upload"],
     task_id: int
 ):
     """
@@ -90,15 +90,15 @@ async def get_task_outcome(
 
 @router.post("/{task_type}/{task_id}/cancel")
 async def cancel_task(
-    task_type: Literal["analysis", "generation"],
+    task_type: Literal["analysis", "generation", "upload"],
     task_id: int
 ):
     """
     Cancel a task.
 
     Args:
-        task_type: 'analysis' or 'generation'
-        task_id: video_id for analysis, job_id for generation
+        task_type: 'analysis', 'generation' or 'upload'
+        task_id: video_id for analysis, job_id for generation, upload id
     """
     try:
         async with get_db() as db:

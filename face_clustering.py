@@ -393,13 +393,9 @@ def load_faces_with_embeddings(faces_json_path: Path) -> List[Dict[str, Any]]:
         data = orjson.loads(f.read())
 
     # Handle both list format and dict with 'all_faces' key
-    if isinstance(data, list):
-        faces = data
-    elif isinstance(data, dict) and 'all_faces' in data:
-        faces = data['all_faces']
-    else:
-        logger.error("Invalid faces.json format")
-        return []
+    faces = data.get('all_faces') if isinstance(data, dict) else data
+    if not isinstance(faces, list):
+        raise ValueError(f"Invalid faces data in {faces_json_path}")
 
     # Frame paths are stored relative to OUTPUT_DIR
     for face in faces:
@@ -427,15 +423,12 @@ def run_clustering_pipeline(
     """
     faces_json = video_output_dir / "faces.json"
 
-    # Load faces data
-    faces_data = load_faces_with_embeddings(faces_json)
-
-    if not faces_data:
+    if not faces_json.is_file():
         return {'error': 'No faces data found', 'clusters': [], 'num_clusters': 0}
 
+    faces_data = load_faces_with_embeddings(faces_json)
     # Check if embeddings are available
-    faces_with_embeddings = [f for f in faces_data if f.get('embedding')]
-    if not faces_with_embeddings:
+    if faces_data and not any(face.get('embedding') for face in faces_data):
         logger.warning("No embeddings found in faces.json - faces were extracted without embeddings")
         return {
             'error': 'No embeddings in faces.json - re-extract faces to enable clustering',

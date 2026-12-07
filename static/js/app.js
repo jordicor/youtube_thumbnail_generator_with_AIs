@@ -152,6 +152,22 @@ function formatVideoName(filename) {
 }
 
 /**
+ * A size in bytes the way people read it: "340 MB", "1,2 GB".
+ */
+function formatBytes(count) {
+    const units = ['byte', 'kilobyte', 'megabyte', 'gigabyte', 'terabyte'];
+    let value = count;
+    let unit = 0;
+    while (value >= 1000 && unit < units.length - 1) {
+        value /= 1000;
+        unit += 1;
+    }
+    return new Intl.NumberFormat(getLanguage(), {
+        style: 'unit', unit: units[unit], unitDisplay: 'short', maximumFractionDigits: value < 10 && unit ? 1 : 0,
+    }).format(value);
+}
+
+/**
  * Get the display name of a cluster as plain text (not HTML-escaped).
  * person_scene clusters are named after the person cluster that holds them.
  */
@@ -621,6 +637,7 @@ window.ThumbnailApp = {
     formatDuration,
     formatDate,
     formatVideoName,
+    formatBytes,
     getClusterDisplayName,
     personFaceUrl,
     getVideoStatusView,

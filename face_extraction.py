@@ -24,7 +24,7 @@ from config import (
     EXPRESSION_DETECTION,
     EXPRESSION_THRESHOLDS,
 )
-from utils import setup_logger, VideoOutput, read_image, resolve_output_path, to_output_relative
+from utils import setup_logger, VideoOutput, read_image, resolve_output_path, to_output_relative, check_analysis_cancelled
 
 logger = setup_logger(__name__)
 
@@ -528,11 +528,9 @@ def _validate_cache(data: dict, frame_paths: list[Path]) -> tuple[bool, str]:
     # Check if frames match current input (detect new/removed frames)
     # Use processed_frames list if available (tracks ALL frames including those with no faces)
     processed_frames = data.get('processed_frames')
-    if processed_frames:
-        cached_frame_set = set(processed_frames)
-    else:
-        # Legacy fallback: only frames with detected faces are tracked
-        cached_frame_set = set(face.get('frame_path', '') for face in all_faces)
+    if not isinstance(processed_frames, list):
+        return False, "Cache does not record its processed frames"
+    cached_frame_set = set(processed_frames)
     current_frame_set = set(str(p) for p in frame_paths)
 
     # Frames in current but not in cache
@@ -540,6 +538,8 @@ def _validate_cache(data: dict, frame_paths: list[Path]) -> tuple[bool, str]:
 
     if new_frames:
         return False, f"Cache incomplete: {len(new_frames)} new frames detected"
+    if cached_frame_set - current_frame_set:
+        return False, "Cache contains frames that are no longer part of the analysis"
 
     # Check embeddings availability
     faces_without_embeddings = [
@@ -557,7 +557,8 @@ def extract_faces(
     frame_paths: list[Path],
     output: VideoOutput,
     force_refresh: bool = False,
-    incremental: bool = True
+    incremental: bool = True,
+    cancellation_check=None,
 ) -> Optional[FaceExtractionResult]:
     """
     Analyze all frames and extract faces with smart caching.
@@ -573,6 +574,8 @@ def extract_faces(
     """
 
     logger.info(f"Analyzing {len(frame_paths)} frames for faces...")
+    check_analysis_cancelled(cancellation_check)
+    current_frame_paths = {str(path) for path in frame_paths}
 
     cached_faces = []
     cached_data = None
@@ -604,16 +607,17 @@ def extract_faces(
                 )
             else:
                 logger.warning(f"{reason}")
-                if (incremental and cached_data.get("analysis_version") == FACE_ANALYSIS_VERSION
+                if (incremental and isinstance(cached_data.get("processed_frames"), list)
+                        and cached_data.get("analysis_version") == FACE_ANALYSIS_VERSION
                         and all(face.get("portrait_quality") is not None for face in cached_data["all_faces"])):
                     # Keep valid cached faces for incremental processing
                     cached_faces = [
                         FaceInfo(**f) for f in cached_data['all_faces']
-                        if f.get('portrait_quality') is not None and f.get('frame_path') and Path(f['frame_path']).exists()
+                        if f.get('portrait_quality') is not None and f.get('frame_path') in current_frame_paths
+                        and Path(f['frame_path']).exists()
                     ]
-                    if cached_faces:
-                        use_cache = True
-                        logger.info(f"Incremental mode: keeping {len(cached_faces)} valid cached faces")
+                    use_cache = True
+                    logger.info(f"Incremental mode: keeping {len(cached_faces)} valid cached faces")
 
         except Exception as e:
             logger.warning(f"Could not load cached results: {e}")
@@ -621,11 +625,8 @@ def extract_faces(
     # Start with cached faces if using incremental mode
     all_faces = list(cached_faces) if use_cache else []
     frames_with_faces = set(f.frame_path for f in all_faces)
-    # Note: frames_with_match kept for compatibility but all faces are valid now
-    frames_with_match = set(f.frame_path for f in all_faces)
-
     # Determine which frames need processing
-    cached_frame_paths = set(f.frame_path for f in cached_faces) if use_cache else set()
+    cached_frame_paths = set(cached_data['processed_frames']) & current_frame_paths if use_cache else set()
     frames_to_process = [
         p for p in frame_paths
         if str(p) not in cached_frame_paths
@@ -638,6 +639,7 @@ def extract_faces(
         frames_to_process = []
 
     for i, frame_path in enumerate(frames_to_process):
+        check_analysis_cancelled(cancellation_check)
         if (i + 1) % 10 == 0:
             logger.info(f"Processing frame {i + 1}/{len(frames_to_process)}...")
 
@@ -691,7 +693,8 @@ def extract_faces(
     return result
 
 
-def process_faces(frame_paths: list[Path], output: VideoOutput) -> Optional[FaceExtractionResult]:
+def process_faces(frame_paths: list[Path], output: VideoOutput,
+                  cancellation_check=None) -> Optional[FaceExtractionResult]:
     """
     Full face extraction pipeline.
 
@@ -705,4 +708,4 @@ def process_faces(frame_paths: list[Path], output: VideoOutput) -> Optional[Face
     Returns:
         FaceExtractionResult with all detected faces and embeddings
     """
-    return extract_faces(frame_paths, output)
+    return extract_faces(frame_paths, output, cancellation_check=cancellation_check)

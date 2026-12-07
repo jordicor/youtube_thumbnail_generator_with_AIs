@@ -103,12 +103,12 @@ def analysis(test_db, tmp_path, monkeypatch):
 
     seen = {}
 
-    def process_faces(frames, output):
+    def process_faces(frames, output, cancellation_check=None):
         seen['frames on disk'] = [frame.is_file() for frame in frames]
         return SimpleNamespace(all_faces=[])
 
     monkeypatch.setattr(analysis_service, 'process_faces', process_faces)
-    monkeypatch.setattr(analysis_service, 'transcribe_video', lambda video_path, output: "Hola")
+    monkeypatch.setattr(analysis_service, 'transcribe_video', lambda video_path, output, cancellation_check=None: "Hola")
     video = _video(tmp_path / "videos" / f"{ACCENTED}.avi")
 
     async def run():
@@ -208,3 +208,57 @@ async def test_the_swapped_thumbnail_is_written_to_a_folder_with_an_accent(tmp_p
         assert (np.asarray(swapped) == 101).all()
     with Image.open(result.raw_path) as raw:
         assert (np.asarray(raw) == 100).all()
+
+
+
+def test_scene_detection_can_cancel_before_the_first_cut(tmp_path, monkeypatch):
+    import scene_detection
+    from scene_detection import process_video_scenes
+
+    clock = iter(i * 0.25 for i in range(300))
+    monkeypatch.setattr(scene_detection, "monotonic", lambda: next(clock))
+    video = _video(tmp_path / "long-scene.avi", frames=300)
+    output = _output(video, tmp_path)
+    checks = 0
+
+    def cancelled():
+        nonlocal checks
+        checks += 1
+        return checks >= 8
+
+    with pytest.raises(InterruptedError):
+        process_video_scenes(video, output, cancelled)
+    assert checks < 20
+    assert not output.scenes_file.exists()
+    assert list(output.frames_dir.iterdir()) == []
+
+
+def test_frame_extraction_resumes_without_rewriting_completed_frames(tmp_path, monkeypatch):
+    import scene_detection as scenes
+
+    video = _video(tmp_path / "resume.avi", frames=40)
+    output = _output(video, tmp_path)
+    scene = scenes.Scene(0, 0, 40, 0, 4, 4, [0, 10, 20, 30])
+    result = scenes.SceneDetectionResult(str(video), 1, 4, [scene])
+    checks = 0
+
+    def cancelled():
+        nonlocal checks
+        checks += 1
+        return checks == 2
+
+    with pytest.raises(InterruptedError):
+        scenes.extract_scene_frames(video, result, output, cancelled)
+    [saved] = list(output.frames_dir.iterdir())
+    original = (saved.stat().st_mtime_ns, saved.read_bytes())
+    writes = []
+    write = scenes.write_image
+
+    def record(path, *args):
+        writes.append(path)
+        return write(path, *args)
+
+    monkeypatch.setattr(scenes, "write_image", record)
+    frames = scenes.extract_scene_frames(video, result, output)
+    assert len(frames) == 4 and len(writes) == 3 and saved not in writes
+    assert (saved.stat().st_mtime_ns, saved.read_bytes()) == original

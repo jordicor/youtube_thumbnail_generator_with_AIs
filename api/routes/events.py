@@ -313,7 +313,10 @@ async def stream_all_tasks_status(request: Request):
                         elif (
                             prev_task.get('status') != task.get('status') or
                             prev_task.get('progress') != task.get('progress') or
-                            prev_task.get('thumbnails_generated') != task.get('thumbnails_generated')
+                            prev_task.get('thumbnails_generated') != task.get('thumbnails_generated') or
+                            # An upload's bytes move before its whole percent does
+                            prev_task.get('bytes_sent') != task.get('bytes_sent') or
+                            prev_task.get('bytes_total') != task.get('bytes_total')
                         ):
                             yield await create_sse_message(task, event="task_progress")
                             last_task_states[key] = task

@@ -83,6 +83,8 @@ async def test_counts_every_filter_and_groups_add_up(client, library):
     assert data["counts"] == {
         "all": 6, "pending": 2, "processing": 1, "analyzed": 1,
         "completed": 1, "error": 1, "hidden": 1,
+        # None of them is linked to a YouTube channel video
+        "youtube_linked": 0, "youtube_pending": 0, "youtube_unlinked": 6,
     }
     assert data["total"] == 6
 

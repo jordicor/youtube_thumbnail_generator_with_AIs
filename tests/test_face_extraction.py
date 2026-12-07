@@ -82,3 +82,50 @@ def test_old_face_cache_is_recomputed_in_incremental_mode(monkeypatch):
     result = face_extraction.extract_faces([frame], output, incremental=True)
     assert calls == [frame]
     assert len(result.all_faces) == 1 and result.all_faces[0].portrait_quality["score"] == 70
+
+
+
+def test_incremental_faces_keep_empty_frames_and_remove_obsolete_faces(monkeypatch):
+    from pathlib import Path
+    import config
+    from utils import VideoOutput
+
+    output = VideoOutput(Path("incremental.mp4"), config.OUTPUT_DIR)
+    output.setup()
+    frames = [output.frames_dir / f"scene_000_frame_{i:06d}.jpg" for i in range(3)]
+    for path in frames:
+        path.write_bytes(b"synthetic frame")
+    calls = []
+
+    def analyze(path):
+        calls.append(path)
+        if path == frames[0]:
+            return []
+        face = _face()
+        face.frame_path = str(path)
+        face.portrait_quality = {"score": 70, "issues": []}
+        return [face]
+
+    monkeypatch.setattr(face_extraction, "analyze_frame", analyze)
+    face_extraction.extract_faces(frames[:2], output)
+    calls.clear()
+    result = face_extraction.extract_faces([frames[0], frames[2]], output)
+    assert calls == [frames[2]]
+    assert [face.frame_path for face in result.all_faces] == [str(frames[2])]
+
+
+def test_face_extraction_checks_cancellation_between_frames(monkeypatch):
+    from pathlib import Path
+    import pytest
+    import config
+    from utils import VideoOutput
+
+    output = VideoOutput(Path("cancel-faces.mp4"), config.OUTPUT_DIR)
+    output.setup()
+    frames = [output.frames_dir / f"{i}.jpg" for i in range(3)]
+    calls = []
+    monkeypatch.setattr(face_extraction, "analyze_frame", lambda path: calls.append(path) or [])
+    with pytest.raises(InterruptedError):
+        face_extraction.process_faces(frames, output, lambda: len(calls) == 1)
+    assert calls == frames[:1]
+    assert not output.faces_file.exists()

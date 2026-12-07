@@ -51,6 +51,8 @@ CREATE TABLE IF NOT EXISTS videos (
     -- How its last analysis ended: 'completed', 'cancelled' or 'error' (the reason
     -- is error_message). NULL while one is queued or running, or if none ended yet
     analysis_outcome TEXT,
+    -- Face file fingerprint and parameters of the grouping committed to this database.
+    clustering_inputs TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (directory_id) REFERENCES directories(id) ON DELETE SET NULL
@@ -233,6 +235,84 @@ CREATE TABLE IF NOT EXISTS app_settings (
 );
 
 -- =============================================================================
+-- YOUTUBE CHANNELS TABLE
+-- =============================================================================
+-- The owner's connected YouTube channels (services/youtube_service.py): what
+-- YouTube says of each one when it was connected or last read, and the OAuth
+-- credentials (refresh token) the app acts with. Private: never leaves the app.
+
+CREATE TABLE IF NOT EXISTS youtube_channels (
+    channel_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    handle TEXT,                      -- "@name", NULL if the channel has none
+    thumbnail_url TEXT,
+    uploads_playlist_id TEXT NOT NULL,
+    long_uploads_status TEXT,         -- allowed, eligible, disallowed...
+    subscriber_count INTEGER,         -- NULL when the channel hides it
+    video_count INTEGER,
+    credentials TEXT NOT NULL,        -- google.oauth2 authorized user JSON
+    connected_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    refreshed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    videos_synced_at TIMESTAMP,       -- last read of its uploads into youtube_videos
+    upload_defaults TEXT              -- JSON: what a new upload starts with (services/youtube_upload.py)
+);
+
+-- Each connected channel's uploads as last read from YouTube (services/youtube_videos.py).
+-- Refreshed per channel and removed when the channel is disconnected.
+CREATE TABLE IF NOT EXISTS youtube_videos (
+    youtube_video_id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL REFERENCES youtube_channels(channel_id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    privacy_status TEXT NOT NULL,     -- public, unlisted, private
+    publish_at TEXT,                  -- scheduled publication of a private video (UTC, ISO 8601)
+    published_at TEXT,
+    file_name TEXT,                   -- name of the file that was uploaded (fileDetails.fileName)
+    duration_seconds REAL,
+    thumbnail_url TEXT
+);
+
+-- Which channel video each local video is. A row without youtube_video_id is a
+-- video the owner unlinked: it is never linked automatically again. Links stay
+-- when a channel is disconnected; one whose video left the channel is dropped.
+CREATE TABLE IF NOT EXISTS youtube_links (
+    video_id INTEGER PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
+    channel_id TEXT,
+    youtube_video_id TEXT UNIQUE,
+    linked_by TEXT NOT NULL CHECK (linked_by IN ('file_name', 'owner', 'upload')),
+    linked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    uploaded_at TEXT                  -- upload time first known for this link, before a public release
+);
+
+-- What the app sent to each linked channel video (services/youtube_publish.py):
+-- changes is JSON with what each field was before and became.
+CREATE TABLE IF NOT EXISTS youtube_sends (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+    youtube_video_id TEXT NOT NULL,
+    changes TEXT NOT NULL,
+    sent_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Uploads of local videos to a channel (services/youtube_upload.py), run by the
+-- worker. request is JSON with what the owner chose (title, description,
+-- thumbnail, visibility...); youtube_video_id is set once YouTube has the video.
+CREATE TABLE IF NOT EXISTS youtube_uploads (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+    channel_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'uploading', 'stopping', 'processing', 'completed', 'cancelled', 'error')),
+    request TEXT NOT NULL,
+    bytes_sent INTEGER NOT NULL DEFAULT 0,
+    bytes_total INTEGER,
+    final_chunk_pending INTEGER NOT NULL DEFAULT 0,
+    youtube_video_id TEXT,
+    error_message TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- =============================================================================
 -- INDICES FOR PERFORMANCE
 -- =============================================================================
 
@@ -240,6 +320,9 @@ CREATE INDEX IF NOT EXISTS idx_directories_path ON directories(path);
 CREATE INDEX IF NOT EXISTS idx_videos_directory ON videos(directory_id);
 CREATE INDEX IF NOT EXISTS idx_videos_status ON videos(status);
 CREATE INDEX IF NOT EXISTS idx_videos_filepath ON videos(filepath);
+CREATE INDEX IF NOT EXISTS idx_youtube_videos_channel ON youtube_videos(channel_id);
+CREATE INDEX IF NOT EXISTS idx_youtube_sends_video ON youtube_sends(video_id);
+CREATE INDEX IF NOT EXISTS idx_youtube_uploads_video ON youtube_uploads(video_id);
 CREATE INDEX IF NOT EXISTS idx_videos_hidden ON videos(is_hidden);
 CREATE INDEX IF NOT EXISTS idx_clusters_video ON clusters(video_id);
 CREATE INDEX IF NOT EXISTS idx_clusters_type ON clusters(video_id, cluster_type);

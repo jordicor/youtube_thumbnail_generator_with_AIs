@@ -14,6 +14,8 @@ import shutil
 import re
 import logging
 import uuid
+import threading
+from functools import partial
 from contextvars import copy_context
 
 from config import OUTPUT_DIR
@@ -32,7 +34,7 @@ from services.face_index import (
     stored_centroid,
 )
 from services.face_selection import select_face_references
-from utils import VideoOutput, resolve_output_path, resolve_row_paths, to_output_relative
+from utils import VideoOutput, resolve_output_path, resolve_row_paths, to_output_relative, check_analysis_cancelled
 from scene_detection import process_video_scenes
 from services.visual_context import setting_frame
 from face_extraction import process_faces
@@ -41,7 +43,7 @@ from transcription import transcribe_video
 logger = logging.getLogger(__name__)
 
 
-class AnalysisCancelledError(Exception):
+class AnalysisCancelledError(InterruptedError):
     """Raised when analysis is cancelled by user."""
     pass
 
@@ -52,8 +54,8 @@ ANALYSIS_QUEUED = 'analyzing'
 ANALYSIS_RUNNING_STATES = ('analyzing_scenes', 'analyzing_faces', 'clustering', 'transcribing')
 ANALYSIS_ACTIVE_STATES = (ANALYSIS_QUEUED, *ANALYSIS_RUNNING_STATES)
 
-# error_message of a video whose analysis was running when the worker stopped
-ANALYSIS_INTERRUPTED_MESSAGE = 'Analysis interrupted: the worker stopped. Analyze the video again.'
+# A coroutine cancellation alone cannot distinguish shutdown from an outer deadline.
+ANALYSIS_INTERRUPTED_MESSAGE = 'Analysis interrupted before completion. Analyze the video again to reuse saved work.'
 
 
 def extract_scene_index_from_path(frame_path: str) -> Optional[int]:
@@ -72,8 +74,10 @@ def extract_scene_index_from_path(frame_path: str) -> Optional[int]:
 class AnalysisService:
     """Service for video analysis operations."""
 
-    def __init__(self, db: aiosqlite.Connection):
+    def __init__(self, db: aiosqlite.Connection, analysis_run: Optional[str] = None):
         self.db = db
+        self.analysis_run = analysis_run
+        self._stop_analysis = threading.Event()
 
     async def get_video(self, video_id: int) -> Optional[dict]:
         """Get video by ID."""
@@ -96,13 +100,16 @@ class AnalysisService:
             'analyzed': 'completed', 'completed': 'completed',
             'cancelled': 'cancelled', 'error': 'error',
         }.get(status)
-        await self.db.execute(
+        cursor = await self.db.execute(
             """UPDATE videos SET status = ?, error_message = COALESCE(?, error_message),
                       analysis_outcome = COALESCE(?, analysis_outcome), updated_at = CURRENT_TIMESTAMP
-               WHERE id = ?""",
-            [status, error_message or None, outcome, video_id]
+               WHERE id = ? AND (? IS NULL OR analysis_run = ?)
+                 AND (status != 'cancelled' OR ? = 'cancelled')""",
+            [status, error_message or None, outcome, video_id, self.analysis_run, self.analysis_run, status]
         )
         await self.db.commit()
+        if cursor.rowcount != 1 and status != 'cancelled':
+            raise AnalysisCancelledError("Analysis cancelled or its video is no longer owned by this run.")
 
     # =========================================================================
     # ONE ANALYSIS OWNS A VIDEO
@@ -176,27 +183,28 @@ class AnalysisService:
         )
         await self.db.commit()
 
-    async def interrupt_analysis(self, video_id: int, run: str) -> None:
-        """The worker stopped in the middle of the analysis: the video has to be analyzed again."""
+    async def interrupt_analysis(self, video_id: int, run: str,
+                                 message: str = ANALYSIS_INTERRUPTED_MESSAGE) -> None:
+        """Publish an interrupted run as an error without losing completed cache files."""
         running = ','.join('?' * len(ANALYSIS_RUNNING_STATES))
         await self.db.execute(
             f"""
             UPDATE videos
-            SET status = 'pending', error_message = ?, analysis_run = NULL, analysis_previous_status = NULL,
+            SET status = 'error', error_message = ?, analysis_run = NULL, analysis_previous_status = NULL,
                 analysis_outcome = 'error'
             WHERE id = ? AND analysis_run = ? AND status IN ({running})
             """,
-            [ANALYSIS_INTERRUPTED_MESSAGE, video_id, run, *ANALYSIS_RUNNING_STATES]
+            [message, video_id, run, *ANALYSIS_RUNNING_STATES]
         )
         await self.db.commit()
 
-    @staticmethod
-    async def _run_analysis_step(function, *args):
+    async def _run_analysis_step(self, function, *args, **kwargs):
         """Keep the caller alive until its thread stops, including on timeout or shutdown."""
-        future = asyncio.get_running_loop().run_in_executor(None, copy_context().run, function, *args)
+        future = asyncio.get_running_loop().run_in_executor(None, copy_context().run, partial(function, *args, **kwargs))
         try:
             return await asyncio.shield(future)
         except asyncio.CancelledError:
+            self._stop_analysis.set()
             # Cancelling an await cannot stop the thread that writes the video's files.
             # Repeated shutdown signals must not let the worker release the video early.
             while not future.done():
@@ -208,6 +216,8 @@ class AnalysisService:
                     break
             try:
                 future.result()
+            except InterruptedError:
+                pass
             except Exception:
                 logger.exception("Analysis stage failed while stopping")
             raise
@@ -222,10 +232,12 @@ class AnalysisService:
         video = await self.get_video(video_id)
         if video is None:
             raise ValueError(f"Video {video_id} not found")
+        await self.validate_analysis_output(video)
         # Cascades take assignments, people's photos, job clusters and thumbnails
         await self.db.execute("DELETE FROM clusters WHERE video_id = ?", [video_id])
         await self.db.execute("DELETE FROM generation_jobs WHERE video_id = ?", [video_id])
         await self.db.execute("DELETE FROM video_frames WHERE video_id = ?", [video_id])
+        await self.db.execute("UPDATE videos SET clustering_inputs = NULL WHERE id = ?", [video_id])
         await self.db.commit()
 
         output_dir = self._get_video_output_dir(video)
@@ -237,6 +249,19 @@ class AnalysisService:
                     shutil.rmtree(folder)
 
         await self._run_analysis_step(remove_folders)
+
+    async def validate_analysis_output(self, video: dict) -> None:
+        """Never reuse or overwrite another library entry's same-named output."""
+        target = str(VideoOutput(Path(video['filepath']), Path(OUTPUT_DIR)).output_dir).casefold()
+        async with self.db.execute("SELECT id, filepath FROM videos WHERE id != ?", [video['id']]) as cursor:
+            others = await cursor.fetchall()
+        conflicts = [str(other_id) for other_id, filepath in others
+                     if str(VideoOutput(Path(filepath), Path(OUTPUT_DIR)).output_dir).casefold() == target]
+        if conflicts:
+            raise ValueError(
+                f"Analysis output is shared with video(s) {', '.join(conflicts)}. "
+                "Resolve the duplicate output names before analyzing; existing files were preserved."
+            )
 
     async def run_full_analysis(
         self,
@@ -260,7 +285,13 @@ class AnalysisService:
         3. Face clustering
         4. Audio transcription (ElevenLabs)
         """
+        requested_check = cancellation_check
+
+        def cancellation_check():
+            return self._stop_analysis.is_set() or bool(requested_check and requested_check())
+
         try:
+            check_analysis_cancelled(cancellation_check)
             if refresh_references:
                 if any((force_scenes, force_faces, force_clustering, force_transcription)):
                     raise ValueError("Reference refresh cannot be combined with forced analysis stages.")
@@ -270,6 +301,7 @@ class AnalysisService:
             video = await self.get_video(video_id)
             if not video:
                 return
+            await self.validate_analysis_output(video)
 
             video_path = Path(video['filepath'])
             output = VideoOutput(video_path, Path(OUTPUT_DIR))
@@ -279,18 +311,21 @@ class AnalysisService:
             await self.update_video_status(video_id, 'analyzing_scenes')
 
             if force_scenes:
+                force_faces = True
                 output.scenes_file.unlink(missing_ok=True)
                 shutil.rmtree(output.frames_dir, ignore_errors=True)
                 output.frames_dir.mkdir(exist_ok=True)
 
             try:
                 scene_result, extracted_frames = await self._run_analysis_step(
-                    process_video_scenes, video_path, output
+                    process_video_scenes, video_path, output, cancellation_check
                 )
                 # Frame extraction raises when it cannot write a frame or reads none
                 if not scene_result:
                     await self.update_video_status(video_id, 'error', 'scene_detection_error: No scenes detected')
                     return
+            except InterruptedError:
+                raise
             except Exception as e:
                 await self.update_video_status(video_id, 'error', f'scene_detection_error: {str(e)}')
                 return
@@ -307,8 +342,10 @@ class AnalysisService:
 
             try:
                 face_result = await self._run_analysis_step(
-                    process_faces, extracted_frames, output
+                    process_faces, extracted_frames, output, cancellation_check
                 )
+            except InterruptedError:
+                raise
             except Exception as e:
                 await self.update_video_status(video_id, 'error', f'face_extraction_error: {str(e)}')
                 return
@@ -325,24 +362,29 @@ class AnalysisService:
                     raise AnalysisCancelledError(str(error)) from error
 
             # Body landmarks reuse indexed faces and extracted frames.
+            body_index = None
             if face_result and face_result.all_faces:
                 from services.body_references import ensure_body_index
                 try:
-                    await self._run_analysis_step(ensure_body_index, output.output_dir, cancellation_check)
+                    body_index = await self._run_analysis_step(ensure_body_index, output.output_dir, cancellation_check)
                 except InterruptedError as error:
                     raise AnalysisCancelledError(str(error)) from error
 
-            # Step 3: Face clustering (if faces found)
-            if face_result and face_result.all_faces:
+            # An empty extraction also replaces a previous grouping.
+            if face_result is not None and (face_result.all_faces or await self._has_stored_clustering(video_id)):
                 await self.update_video_status(video_id, 'clustering')
                 try:
                     await self._run_clustering(
                         video_id,
                         output,
-                        force_clustering,
+                        force_clustering or force_faces,
                         clustering_eps,
-                        clustering_min_samples
+                        clustering_min_samples,
+                        body_index=body_index,
+                        cancellation_check=cancellation_check,
                     )
+                except InterruptedError:
+                    raise
                 except Exception as e:
                     await self.update_video_status(video_id, 'error', f'clustering_error: {str(e)}')
                     return
@@ -364,8 +406,10 @@ class AnalysisService:
             # result; only a transcription that could not be made is an error
             try:
                 await self._run_analysis_step(
-                    transcribe_video, video_path, output
+                    transcribe_video, video_path, output, cancellation_check
                 )
+            except InterruptedError:
+                raise
             except Exception as e:
                 await self.update_video_status(video_id, 'error', f'transcription_error: {str(e)}')
                 return
@@ -376,7 +420,7 @@ class AnalysisService:
             # Mark as analyzed
             await self.update_video_status(video_id, 'analyzed')
 
-        except AnalysisCancelledError as e:
+        except InterruptedError as e:
             # Handle cancellation gracefully
             logger.info(f"Analysis for video {video_id} cancelled: {e}")
             await self.update_video_status(video_id, 'cancelled')
@@ -402,6 +446,7 @@ class AnalysisService:
         video = await self.get_video(video_id)
         if video is None:
             raise ValueError("Video not found.")
+        await self.validate_analysis_output(video)
         output = VideoOutput(Path(video["filepath"]), Path(OUTPUT_DIR))
         scenes = orjson.loads(output.scenes_file.read_bytes())["scenes"]
         frames = [output.frames_dir / f"scene_{s['index']:03d}_frame_{number:06d}.jpg"
@@ -412,7 +457,7 @@ class AnalysisService:
         if expected_reference_revision is not None and revision != expected_reference_revision:
             raise ValueError("References changed after this refresh was queued; no choices were overwritten.")
         await self.update_video_status(video_id, "analyzing_faces")
-        await self._run_analysis_step(process_faces, frames, output)
+        await self._run_analysis_step(process_faces, frames, output, cancellation_check)
         try:
             await self._run_analysis_step(enrich_portraits, output.output_dir, video["filepath"], cancellation_check)
             body_index = await self._run_analysis_step(ensure_body_index, output.output_dir, cancellation_check)
@@ -447,7 +492,8 @@ class AnalysisService:
                 UPDATE videos SET reference_revision=reference_revision+1,error_message=NULL,
                                   updated_at=CURRENT_TIMESTAMP
                 WHERE id=? AND reference_revision=? AND status!='cancelled'
-            """, [video_id, revision])
+                  AND (? IS NULL OR analysis_run=?)
+            """, [video_id, revision, self.analysis_run, self.analysis_run])
             if cursor.rowcount != 1:
                 raise ValueError("References changed or analysis was cancelled; no choices were overwritten.")
             people = await self._apply_character_splits(video_id, output, plan["people"])
@@ -481,8 +527,8 @@ class AnalysisService:
                 status=CASE WHEN EXISTS (SELECT 1 FROM generation_jobs done
                     WHERE done.video_id=videos.id AND done.status='completed')
                     THEN 'completed' ELSE 'analyzed' END
-            WHERE id=? AND status!='cancelled'
-        """, [video_id])
+            WHERE id=? AND status!='cancelled' AND (? IS NULL OR analysis_run=?)
+        """, [video_id, self.analysis_run, self.analysis_run])
         await self.db.commit()
         if cursor.rowcount != 1:
             raise AnalysisCancelledError("Reference refresh cancelled before completion.")
@@ -599,13 +645,22 @@ class AnalysisService:
                     None if person["centroid"] is None else centroid_to_blob(person["centroid"]), ids[key]])
         return ids
 
+    async def _has_stored_clustering(self, video_id: int) -> bool:
+        async with self.db.execute("""
+            SELECT EXISTS(SELECT 1 FROM clusters WHERE video_id = ?)
+                OR EXISTS(SELECT 1 FROM video_frames WHERE video_id = ?)
+        """, [video_id, video_id]) as cursor:
+            return bool((await cursor.fetchone())[0])
+
     async def _run_clustering(
         self,
         video_id: int,
         output,
         force: bool,
         eps: float,
-        min_samples: int
+        min_samples: int,
+        body_index=None,
+        cancellation_check=None,
     ):
         """
         Run face clustering and save results to database.
@@ -615,20 +670,53 @@ class AnalysisService:
         2. Create clusters with view_mode ('person' and 'person_scene')
         3. Create cluster_frame_assignments instead of cluster_frames
         """
-        from face_clustering import run_clustering_pipeline
-
-        # Check if faces.json exists
         if not output.faces_file.exists():
             return
 
-        # Check for existing clustering result
+        check_analysis_cancelled(cancellation_check)
+        stat = output.faces_file.stat()
+        inputs = {
+            "faces_fingerprint": [stat.st_mtime_ns, stat.st_size],
+            "parameters": {"eps": eps, "min_samples": min_samples},
+        }
+        async with self.db.execute("SELECT clustering_inputs FROM videos WHERE id = ?", [video_id]) as cursor:
+            row = await cursor.fetchone()
+        if row is None:
+            raise AnalysisCancelledError("Video removed before clustering.")
+        stored = row[0]
+        if not force and stored is not None and orjson.loads(stored) == inputs:
+            return
+
         clustering_result_path = output.output_dir / "clustering_result.json"
         result = None
-        if clustering_result_path.exists() and not force:
-            result = orjson.loads(clustering_result_path.read_bytes())
-            stat = output.faces_file.stat()
-            if result.get("faces_fingerprint") != [stat.st_mtime_ns, stat.st_size]:
-                result = None
+        existing_library = stored is None and await self._has_stored_clustering(video_id)
+        if (not force or existing_library) and clustering_result_path.exists():
+            try:
+                result = orjson.loads(clustering_result_path.read_bytes())
+            except orjson.JSONDecodeError:
+                if not force:
+                    raise
+        if existing_library:
+            # Record the old library's inputs before a new calculation can overwrite its cache.
+            previous = {key: result.get(key) for key in inputs} if isinstance(result, dict) else {}
+            if not previous.get("parameters") and not force:
+                raise ValueError("Cannot verify the existing people's clustering inputs. "
+                                 "Force clustering to replace them.")
+            # A manual merge or deletion wrote a summary without the original fingerprint.
+            if (previous.get("parameters") and previous["faces_fingerprint"] is None
+                    and stat.st_mtime_ns <= clustering_result_path.stat().st_mtime_ns):
+                previous["faces_fingerprint"] = inputs["faces_fingerprint"]
+            cursor = await self.db.execute("""
+                UPDATE videos SET clustering_inputs = ? WHERE id = ? AND clustering_inputs IS NULL
+                    AND status != 'cancelled' AND (? IS NULL OR analysis_run = ?)
+            """, [orjson.dumps(previous).decode(), video_id, self.analysis_run, self.analysis_run])
+            await self.db.commit()
+            if cursor.rowcount != 1:
+                raise AnalysisCancelledError("Video changed before its stored grouping could be verified.")
+            if not force and previous == inputs:
+                return
+        if force or (result is not None and any(result.get(key) != value for key, value in inputs.items())):
+            result = None
         if result is not None:
             # Paths in the cache are stored relative to OUTPUT_DIR
             for cluster in result.get('clusters', []):
@@ -642,7 +730,9 @@ class AnalysisService:
                 for frame in cluster['frames']:
                     frame['frame_path'] = str(resolve_output_path(frame['frame_path']))
         else:
-            result = run_clustering_pipeline(
+            from face_clustering import run_clustering_pipeline
+            result = await self._run_analysis_step(
+                run_clustering_pipeline,
                 video_output_dir=output.output_dir,
                 eps=eps,
                 min_samples=min_samples,
@@ -661,118 +751,131 @@ class AnalysisService:
         environment_frame = await self._run_analysis_step(setting_frame, output.frames_dir)
 
         from services.body_references import load_body_index
-        body_index = await self._run_analysis_step(load_body_index, output.output_dir)
+        if body_index is None:
+            body_index = await self._run_analysis_step(load_body_index, output.output_dir)
+
+        check_analysis_cancelled(cancellation_check)
 
         # V2: Delete existing data and insert new data in a single transaction
         await self.db.execute("BEGIN IMMEDIATE")
-        await self.db.execute("""
-            DELETE FROM cluster_frame_assignments
-            WHERE cluster_id IN (SELECT id FROM clusters WHERE video_id = ?)
-        """, [video_id])
-        await self.db.execute("DELETE FROM clusters WHERE video_id = ?", [video_id])
-        await self.db.execute("DELETE FROM video_frames WHERE video_id = ?", [video_id])
+        try:
+            video = await self.get_video(video_id)
+            if (video is None or video["status"] == "cancelled"
+                    or (self.analysis_run is not None and video["analysis_run"] != self.analysis_run)):
+                raise AnalysisCancelledError("Analysis cancelled before saving its people.")
+            await self.db.execute("""
+                DELETE FROM cluster_frame_assignments
+                WHERE cluster_id IN (SELECT id FROM clusters WHERE video_id = ?)
+            """, [video_id])
+            await self.db.execute("DELETE FROM clusters WHERE video_id = ?", [video_id])
+            await self.db.execute("DELETE FROM video_frames WHERE video_id = ?", [video_id])
 
-        clusters_data = result.get('clusters', [])
+            clusters_data = result.get('clusters', [])
 
-        # 1. First pass: Insert ALL unique frames into video_frames
-        frame_rows = {}  # frame_path -> row to insert
-        for cluster in clusters_data:
-            all_frames = cluster.get('frames', [])
-            if not all_frames:
-                all_frames = [{'frame_path': p, 'quality_score': 0, 'expression': 'unknown'}
-                              for p in cluster.get('top_frames', [])]
+            # 1. First pass: Insert ALL unique frames into video_frames
+            frame_rows = {}  # frame_path -> row to insert
+            for cluster in clusters_data:
+                all_frames = cluster.get('frames', [])
+                if not all_frames:
+                    all_frames = [{'frame_path': p, 'quality_score': 0, 'expression': 'unknown'}
+                                  for p in cluster.get('top_frames', [])]
 
-            for frame in all_frames:
-                if isinstance(frame, dict):
-                    path = frame.get('frame_path', '')
-                    quality = frame.get('quality_score', 0)
-                    expression = frame.get('expression', 'unknown')
-                else:
-                    path = frame
-                    quality = 0
-                    expression = 'unknown'
+                for frame in all_frames:
+                    if isinstance(frame, dict):
+                        path = frame.get('frame_path', '')
+                        quality = frame.get('quality_score', 0)
+                        expression = frame.get('expression', 'unknown')
+                    else:
+                        path = frame
+                        quality = 0
+                        expression = 'unknown'
 
-                if path and path not in frame_rows:
-                    frame_rows[path] = (video_id, to_output_relative(path), quality, expression,
-                                        extract_scene_index_from_path(path))
+                    if path and path not in frame_rows:
+                        frame_rows[path] = (video_id, to_output_relative(path), quality, expression,
+                                            extract_scene_index_from_path(path))
 
-        # One statement for all rows (each execute is a round trip to the
-        # aiosqlite thread), then the ids by their unique (video_id, frame_path)
-        await self.db.executemany("""
-            INSERT INTO video_frames (video_id, frame_path, quality_score, expression, scene_index)
-            VALUES (?, ?, ?, ?, ?)
-        """, list(frame_rows.values()))
-        async with self.db.execute(
-            "SELECT frame_path, id FROM video_frames WHERE video_id = ?", [video_id]
-        ) as cursor:
-            frame_ids = dict(await cursor.fetchall())
-        frame_id_map = {path: frame_ids[row[1]] for path, row in frame_rows.items()}  # frame_path -> frame_id
+            # One statement for all rows (each execute is a round trip to the
+            # aiosqlite thread), then the ids by their unique (video_id, frame_path)
+            await self.db.executemany("""
+                INSERT INTO video_frames (video_id, frame_path, quality_score, expression, scene_index)
+                VALUES (?, ?, ?, ?, ?)
+            """, list(frame_rows.values()))
+            async with self.db.execute(
+                "SELECT frame_path, id FROM video_frames WHERE video_id = ?", [video_id]
+            ) as cursor:
+                frame_ids = dict(await cursor.fetchall())
+            frame_id_map = {path: frame_ids[row[1]] for path, row in frame_rows.items()}  # frame_path -> frame_id
 
-        # 2. Create clusters for BOTH view_modes
-        person_scene_index = 0  # Running index for person_scene clusters
+            # 2. Create clusters for BOTH view_modes
+            person_scene_index = 0  # Running index for person_scene clusters
 
-        for cluster in clusters_data:
-            cluster_idx = cluster.get('cluster_index', 0)
-            face_references = references[(cluster_idx, None)]
-            representative_path = str(output.frames_dir / face_references[0]["source"]) if face_references else ""
+            for cluster in clusters_data:
+                cluster_idx = cluster.get('cluster_index', 0)
+                face_references = references[(cluster_idx, None)]
+                representative_path = str(output.frames_dir / face_references[0]["source"]) if face_references else ""
 
-            frames_with_quality = [
-                {**frame, 'frame_id': frame_id_map.get(frame['frame_path'])}
-                for frame in self._cluster_frames(cluster)
-            ]
-            if not frames_with_quality:
-                continue
+                frames_with_quality = [
+                    {**frame, 'frame_id': frame_id_map.get(frame['frame_path'])}
+                    for frame in self._cluster_frames(cluster)
+                ]
+                if not frames_with_quality:
+                    continue
 
-            # Listing and editor show the primary face photo
-            rep_frame_id = frame_id_map.get(representative_path)
+                # Listing and editor show the primary face photo
+                rep_frame_id = frame_id_map.get(representative_path)
 
-            # The person's face: the mean of the faces DBSCAN grouped (shared
-            # with their person_scene clusters). Their frames can show others too.
-            centroid = cluster['centroid']
-            centroid_blob = None if centroid is None else centroid_to_blob(
-                np.asarray(centroid, dtype=np.float32) / np.linalg.norm(centroid)
-            )
+                # The person's face: the mean of the faces DBSCAN grouped (shared
+                # with their person_scene clusters). Their frames can show others too.
+                centroid = cluster['centroid']
+                centroid_blob = None if centroid is None else centroid_to_blob(
+                    np.asarray(centroid, dtype=np.float32) / np.linalg.norm(centroid)
+                )
 
-            # === Create 'person' cluster ===
-            cursor = await self.db.execute("""
-                INSERT INTO clusters (video_id, cluster_index, view_mode, representative_frame_id,
-                                      num_frames, representative_frame, embedding_centroid, is_picture)
-                VALUES (?, ?, 'person', ?, ?, ?, ?, ?)
-            """, [video_id, cluster_idx, rep_frame_id, len(frames_with_quality),
-                  to_output_relative(representative_path) if representative_path else "", centroid_blob,
-                  cluster['is_picture']])
-            person_cluster_id = cursor.lastrowid
-
-            # Assign all frames to person cluster
-            await self._insert_assignments(person_cluster_id, frames_with_quality, references[(cluster_idx, None)])
-
-            # === Create 'person_scene' clusters ===
-            frames_by_scene = self._frames_by_scene(frames_with_quality)
-            for scene_idx in sorted(frames_by_scene.keys()):
-                scene_frames = frames_by_scene[scene_idx]
-                scene_references = references[(cluster_idx, scene_idx)]
-                scene_rep_path = str(output.frames_dir / scene_references[0]["source"]) if scene_references else ""
-                scene_rep_id = frame_id_map.get(scene_rep_path)
-
-                # Create person_scene cluster
+                # === Create 'person' cluster ===
                 cursor = await self.db.execute("""
-                    INSERT INTO clusters (video_id, cluster_index, view_mode, scene_index,
-                                          representative_frame_id, num_frames, representative_frame,
-                                          embedding_centroid, is_picture)
-                    VALUES (?, ?, 'person_scene', ?, ?, ?, ?, ?, ?)
-                """, [video_id, person_scene_index, scene_idx if scene_idx != -1 else None,
-                      scene_rep_id, len(scene_frames), to_output_relative(scene_rep_path) if scene_rep_path else "",
-                      centroid_blob, cluster['is_picture']])
-                scene_cluster_id = cursor.lastrowid
-                person_scene_index += 1
+                    INSERT INTO clusters (video_id, cluster_index, view_mode, representative_frame_id,
+                                          num_frames, representative_frame, embedding_centroid, is_picture)
+                    VALUES (?, ?, 'person', ?, ?, ?, ?, ?)
+                """, [video_id, cluster_idx, rep_frame_id, len(frames_with_quality),
+                      to_output_relative(representative_path) if representative_path else "", centroid_blob,
+                      cluster['is_picture']])
+                person_cluster_id = cursor.lastrowid
 
-                # Assign frames to person_scene cluster
-                await self._insert_assignments(scene_cluster_id, scene_frames, references[(cluster_idx, scene_idx)])
+                # Assign all frames to person cluster
+                await self._insert_assignments(person_cluster_id, frames_with_quality, references[(cluster_idx, None)])
 
-        from services.reference_service import ReferenceService
-        await ReferenceService(self.db).initialize_context(video_id, index, body_index, environment_frame)
-        await self.db.execute("UPDATE videos SET reference_revision=reference_revision+1 WHERE id=?", [video_id])
-        await self.db.commit()
+                # === Create 'person_scene' clusters ===
+                frames_by_scene = self._frames_by_scene(frames_with_quality)
+                for scene_idx in sorted(frames_by_scene.keys()):
+                    scene_frames = frames_by_scene[scene_idx]
+                    scene_references = references[(cluster_idx, scene_idx)]
+                    scene_rep_path = str(output.frames_dir / scene_references[0]["source"]) if scene_references else ""
+                    scene_rep_id = frame_id_map.get(scene_rep_path)
+
+                    # Create person_scene cluster
+                    cursor = await self.db.execute("""
+                        INSERT INTO clusters (video_id, cluster_index, view_mode, scene_index,
+                                              representative_frame_id, num_frames, representative_frame,
+                                              embedding_centroid, is_picture)
+                        VALUES (?, ?, 'person_scene', ?, ?, ?, ?, ?, ?)
+                    """, [video_id, person_scene_index, scene_idx if scene_idx != -1 else None,
+                          scene_rep_id, len(scene_frames), to_output_relative(scene_rep_path) if scene_rep_path else "",
+                          centroid_blob, cluster['is_picture']])
+                    scene_cluster_id = cursor.lastrowid
+                    person_scene_index += 1
+
+                    # Assign frames to person_scene cluster
+                    await self._insert_assignments(scene_cluster_id, scene_frames, references[(cluster_idx, scene_idx)])
+
+            from services.reference_service import ReferenceService
+            await ReferenceService(self.db).initialize_context(video_id, index, body_index, environment_frame)
+            await self.db.execute("""
+                UPDATE videos SET reference_revision = reference_revision + 1, clustering_inputs = ? WHERE id = ?
+            """, [orjson.dumps(inputs).decode(), video_id])
+            await self.db.commit()
+        except BaseException:
+            await self.db.rollback()
+            raise
 
     @staticmethod
     def _cluster_frames(cluster: dict) -> List[dict]:

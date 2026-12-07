@@ -254,3 +254,70 @@ async def test_refresh_keeps_a_video_with_thumbnails_completed(test_db, people_v
     await test_db.commit()
     await _refresh(test_db, video, monkeypatch)
     assert (await AnalysisService(test_db).get_video(video))["status"] == "completed"
+
+
+
+@pytest.mark.parametrize("stage", ["portrait", "body"])
+def test_completed_reference_cache_does_not_wait_for_another_video(tmp_path, monkeypatch, stage):
+    import orjson
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    import services.body_references as bodies
+    import services.portrait_quality as portraits
+
+    lock = threading.Lock()
+    if stage == "portrait":
+        (tmp_path / "faces.json").write_bytes(orjson.dumps({"portrait_reference_version": portraits.VERSION}))
+        monkeypatch.setattr(portraits, "_lock", lock)
+        run = lambda: portraits.enrich_portraits(tmp_path, tmp_path / "unused.mp4")
+    else:
+        monkeypatch.setattr(bodies, "_analysis_lock", lock)
+        monkeypatch.setattr(bodies, "load_body_index", lambda path: {"frames": {}})
+        run = lambda: bodies.ensure_body_index(tmp_path)
+    lock.acquire()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(run)
+        try:
+            future.result(timeout=2)
+        finally:
+            lock.release()
+
+
+@pytest.mark.parametrize("stage", ["portrait", "body"])
+def test_reference_model_wait_can_be_cancelled_while_another_video_holds_it(tmp_path, monkeypatch, stage):
+    import orjson
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    import services.body_references as bodies
+    import services.portrait_quality as portraits
+
+    held = threading.Lock()
+    attempted = threading.Event()
+    cancelled = threading.Event()
+
+    class ObservedLock:
+        def acquire(self, timeout):
+            attempted.set()
+            return held.acquire(timeout=timeout)
+
+        def release(self):
+            held.release()
+
+    if stage == "portrait":
+        (tmp_path / "faces.json").write_bytes(orjson.dumps({"all_faces": []}))
+        monkeypatch.setattr(portraits, "_lock", ObservedLock())
+        run = lambda: portraits.enrich_portraits(tmp_path, tmp_path / "unused.mp4", cancelled.is_set)
+    else:
+        monkeypatch.setattr(bodies, "_analysis_lock", ObservedLock())
+        monkeypatch.setattr(bodies, "load_body_index", lambda path: None)
+        run = lambda: bodies.ensure_body_index(tmp_path, cancelled.is_set)
+    held.acquire()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(run)
+        try:
+            assert attempted.wait(2)
+            cancelled.set()
+            with pytest.raises(InterruptedError):
+                future.result(timeout=2)
+        finally:
+            held.release()

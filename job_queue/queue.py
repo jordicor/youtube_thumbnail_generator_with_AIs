@@ -6,13 +6,12 @@ from the FastAPI application.
 """
 
 import logging
-from typing import Optional, Any
-from datetime import timedelta
+from typing import Optional
 
 from arq import create_pool
-from arq.connections import RedisSettings, ArqRedis
+from arq.connections import ArqRedis
 
-from job_queue.settings import get_arq_redis_settings, WorkerSettings
+from job_queue.settings import get_arq_redis_settings
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +88,6 @@ async def enqueue_analysis(
             clustering_min_samples=clustering_min_samples,
             refresh_references=refresh_references,
             expected_reference_revision=expected_reference_revision,
-            _job_timeout=WorkerSettings.JOB_TIMEOUT_ANALYSIS,
         )
 
         if job:
@@ -206,6 +204,26 @@ async def enqueue_generation(
 
     except Exception as e:
         logger.exception(f"Error enqueueing generation job for db job {job_id}: {e}")
+        return None
+
+
+async def enqueue_upload(upload_id: int) -> str | None:
+    """
+    Enqueue the upload of a video to YouTube (services/youtube_upload.py).
+
+    Returns:
+        arq Job ID if enqueued successfully, None otherwise
+    """
+    try:
+        pool = await get_arq_pool()
+        job = await pool.enqueue_job("upload_to_youtube", upload_id)
+        if job:
+            logger.info(f"Enqueued upload arq job {job.job_id} for upload {upload_id}")
+            return job.job_id
+        logger.warning(f"Failed to enqueue upload {upload_id}")
+        return None
+    except Exception:
+        logger.exception(f"Error enqueueing upload {upload_id}")
         return None
 
 

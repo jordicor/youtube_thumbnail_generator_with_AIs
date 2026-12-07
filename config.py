@@ -78,6 +78,11 @@ OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 # Poe API for FLUX/Ideogram models
 POE_API_KEY = os.getenv("POE_API_KEY", "")
 
+# YouTube channels: the OAuth client ("Desktop app" type) of the Google Cloud
+# project whose YouTube Data API the app uses, as downloaded from Cloud Console.
+# Without the file the YouTube controls stay visible but cannot connect.
+YOUTUBE_CLIENT_SECRETS_FILE = _project_path(os.getenv("YOUTUBE_CLIENT_SECRETS_FILE", "secrets.youtube_oauth_client.json"))
+
 # =============================================================================
 # GRANSABIO LLM SETTINGS
 # =============================================================================
@@ -442,8 +447,8 @@ REDIS_MAX_CONNECTIONS = int(os.getenv("REDIS_MAX_CONNECTIONS", "10"))
 
 # Worker settings
 WORKER_MAX_JOBS = int(os.getenv("WORKER_MAX_JOBS", "2"))  # Limited by GPU memory
-JOB_TIMEOUT_ANALYSIS = int(os.getenv("JOB_TIMEOUT_ANALYSIS", "1800"))  # 30 min
-JOB_TIMEOUT_GENERATION = int(os.getenv("JOB_TIMEOUT_GENERATION", "900"))  # 15 min
+JOB_TIMEOUT_ANALYSIS = int(os.getenv("JOB_TIMEOUT_ANALYSIS", "86400"))  # 24-hour execution safety limit; excludes queue time
+JOB_TIMEOUT_GENERATION = int(os.getenv("JOB_TIMEOUT_GENERATION", "21600"))  # 6 hours
 JOB_MAX_RETRIES = int(os.getenv("JOB_MAX_RETRIES", "3"))
 
 # =============================================================================

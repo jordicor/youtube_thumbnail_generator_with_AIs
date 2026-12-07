@@ -168,7 +168,7 @@ async def test_an_interrupted_analysis_ends_in_error(test_db):
 
     await AnalysisService(test_db).interrupt_analysis(video, run)
 
-    assert await analysis_outcome(test_db, video) == ("pending", "error", ANALYSIS_INTERRUPTED_MESSAGE)
+    assert await analysis_outcome(test_db, video) == ("error", "error", ANALYSIS_INTERRUPTED_MESSAGE)
 
 
 @pytest.mark.parametrize("status, outcome", [("analyzed", "completed"), ("error", "error")])
@@ -177,7 +177,7 @@ async def test_worker_restart_frees_a_finished_analysis_without_rewriting_its_re
     service = AnalysisService(test_db)
     await service.update_video_status(video, status, "Synthetic failure" if status == "error" else None)
 
-    assert await release_interrupted_tasks(test_db) == {"analyses": 0, "generations": 0}
+    assert await release_interrupted_tasks(test_db) == {"analyses": 0, "generations": 0, "uploads": 0}
     row = await service.get_video(video)
     assert (row["status"], row["analysis_outcome"], row["analysis_run"]) == (status, outcome, None)
     assert await service.claim_analysis(video)
@@ -190,7 +190,7 @@ async def test_a_worker_start_records_what_the_stopped_worker_left(test_db):
 
     await release_interrupted_tasks(test_db)
 
-    assert (await analysis_outcome(test_db, interrupted))[:2] == ("pending", "error")
+    assert (await analysis_outcome(test_db, interrupted))[:2] == ("error", "error")
     assert (await analysis_outcome(test_db, stopping))[:2] == ("cancelled", "cancelled")
 
 

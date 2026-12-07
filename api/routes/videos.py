@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from api.dependencies import video_taken_error
 from database.db import get_db
 from services.video_service import VideoService
+from services.youtube_service import UploadActive
 from services.analysis_service import AnalysisService
 from services.directory_service import DirectoryService
 from job_queue.queue import enqueue_analysis
@@ -131,7 +132,10 @@ async def delete_video(video_id: int):
         if video['analysis_run'] is not None or video['status'] == 'generating':
             raise video_taken_error(video['status'])
 
-        await VideoService(db).delete_video(video_id)
+        try:
+            await VideoService(db).delete_video(video_id)
+        except UploadActive as error:
+            raise HTTPException(status_code=409, detail=t('api.errors.youtube_upload.video_busy')) from error
 
     return {"deleted": True, "video_id": video_id}
 

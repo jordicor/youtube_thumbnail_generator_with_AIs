@@ -137,3 +137,25 @@ def test_ordinary_names_are_kept():
 
     assert sanitize_filename("my.video") == "my.video"
     assert sanitize_filename("a:b") == "a_b"
+
+
+@pytest.mark.parametrize("method, path", [
+    ("POST", "/api/youtube/videos/1/upload"), ("POST", "/api/youtube/videos/1/send"),
+    ("DELETE", "/api/youtube/channels/test"), ("POST", "/api/tasks/upload/1/cancel"),
+    ("GET", "/api/youtube/videos/1/current"), ("GET", "/youtube/connect"), ("GET", "/youtube/oauth"),
+])
+async def test_youtube_account_requires_a_local_peer(app, method, path):
+    from httpx import ASGITransport, AsyncClient
+
+    async with AsyncClient(transport=ASGITransport(app=app, client=("192.168.1.22", 5050)),
+                           base_url="http://localhost") as remote:
+        response = await remote.request(method, path)
+    assert response.status_code == 403
+
+
+async def test_youtube_account_requires_its_own_browser_origin(client):
+    path = "/api/youtube/videos/1/send"
+    response = await client.post(path, json={}, headers={"Origin": "http://192.168.1.22:3000"})
+    assert response.status_code == 403
+    assert (await client.post(path, json={}, headers={"Origin": "http://localhost"})).status_code == 422
+    assert (await client.get("/youtube/connect", headers={"Sec-Fetch-Site": "same-site"})).status_code == 403

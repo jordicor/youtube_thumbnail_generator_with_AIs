@@ -29,6 +29,9 @@
         <button type="button" id="scanBtn" class="btn btn-secondary" disabled>
             {{ icon('refresh') }}<span>{{ t('index.scan_directory') }}</span>
         </button>
+        <button type="button" id="channelSyncBtn" class="btn btn-secondary hidden">
+            {{ icon('refresh') }}<span>{{ t('youtube.library.sync') }}</span>
+        </button>
     </div>
 </div>
 
@@ -40,12 +43,8 @@
         </div>
         <label class="library-sort">
             <span>{{ t('index.sort_label') }}</span>
-            <select class="select" id="videoSort">
-                <option value="recent">{{ t('index.sort.recent') }}</option>
-                <option value="activity">{{ t('index.sort.activity') }}</option>
-                <option value="name">{{ t('index.sort.name') }}</option>
-                <option value="duration">{{ t('index.sort.duration') }}</option>
-            </select>
+            <!-- Its options depend on what is open: a folder or a channel -->
+            <select class="select" id="videoSort"></select>
         </label>
     </div>
     <div class="library-controls">
@@ -120,8 +119,16 @@
 {% block scripts %}
 <script>
     const PAGE_SIZE = 48;
-    const FILTERS = ['all', 'pending', 'processing', 'analyzed', 'completed', 'error', 'hidden'];
+    const STATUS_FILTERS = ['all', 'pending', 'processing', 'analyzed', 'completed', 'error', 'hidden'];
+    // After the status filters; they need a connected YouTube channel
+    const YOUTUBE_FILTERS = ['youtube_linked', 'youtube_pending', 'youtube_unlinked'];
+    const FILTERS = [...STATUS_FILTERS, ...YOUTUBE_FILTERS];
     const SORTS = ['recent', 'activity', 'name', 'duration'];
+    // A channel open instead of a folder: its videos as YouTube has them
+    const CHANNEL_FILTERS = ['all', 'scheduled', 'public', 'private'];
+    // After the channel filters: whether its videos are in the owner's folders
+    const CHANNEL_LINK_FILTERS = ['in_folders', 'only_youtube', 'pending'];
+    const CHANNEL_SORTS = ['upcoming', 'recent'];
     const LOADING_CARDS = 8;
 
     const getStatusView = ThumbnailApp.getVideoStatusView;
@@ -130,15 +137,25 @@
     let directories = [];
     let directoriesLoaded = false;
     let currentDirectoryId = null;
+    let currentChannelId = null;        // A channel open instead of a directory (never both)
+    let channelShown = false;           // Whether the open channel's videos are on screen
+    let channelTotals = null;           // Its videos and how many are in the folders, without a search
     let currentFilter = 'all';
     let currentSort = 'recent';
+    let channelFilter = 'all';
+    let channelSort = 'upcoming';
     let currentSearch = '';
     let currentPage = 1;
     let totalFilteredVideos = 0;
     let filterCounts = null;            // Videos of each library filter, with the search applied
     let pageVideos = new Map();         // id -> video on the current page
+    let videosRequest = 0;              // The newest listing asked for: an older one that answers late is dropped
     let selectedIds = new Set();        // selected videos of the current page
     let allMatchingSelected = false;    // Gmail-style: every video of the filter, across pages
+    let youtubeChannels = null;         // Connected channels this page last saw (their ids)
+    let youtubeSynced = '';             // Channels whose videos this page has read without failing
+    let youtubeSyncing = '';            // Channels whose ordinary read is queued or running
+    let youtubeSyncs = Promise.resolve();   // Reads of the channels, one after another
 
     // DOM Elements
     const directorySelector = document.getElementById('directorySelector');
@@ -148,7 +165,9 @@
     const directorySubtitle = document.getElementById('directorySubtitle');
     const newDirectoryPath = document.getElementById('newDirectoryPath');
     const addDirectoryBtn = document.getElementById('addDirectoryBtn');
+    const directoryIcon = directoryCurrent.querySelector('use');
     const scanBtn = document.getElementById('scanBtn');
+    const channelSyncBtn = document.getElementById('channelSyncBtn');
     const libraryControls = document.getElementById('libraryControls');
     const videoSearch = document.getElementById('videoSearch');
     const videoSort = document.getElementById('videoSort');
@@ -175,6 +194,8 @@
         if (savedDirId) {
             currentDirectoryId = parseInt(savedDirId);
         }
+        // Opened when the connected channels arrive, if it is still one of them
+        currentChannelId = localStorage.getItem('activeChannelId');
         const savedFilter = localStorage.getItem('videoStatusFilter');
         if (FILTERS.includes(savedFilter)) {
             currentFilter = savedFilter;
@@ -183,10 +204,18 @@
         if (SORTS.includes(savedSort)) {
             currentSort = savedSort;
         }
-        videoSort.value = currentSort;
+        const savedChannelFilter = localStorage.getItem('channelFilter');
+        if ([...CHANNEL_FILTERS, ...CHANNEL_LINK_FILTERS].includes(savedChannelFilter)) {
+            channelFilter = savedChannelFilter;
+        }
+        const savedChannelSort = localStorage.getItem('channelSort');
+        if (CHANNEL_SORTS.includes(savedChannelSort)) {
+            channelSort = savedChannelSort;
+        }
+        showSourceKind();
 
-        // Until the directories arrive: their videos' shape if one was open, else a neutral wait
-        if (currentDirectoryId) {
+        // Until the directories (or channels) arrive: their videos' shape if one was open, else a neutral wait
+        if (currentDirectoryId || currentChannelId) {
             directoryName.textContent = t('common.loading');
             directorySubtitle.innerHTML = skeletonText(260);
             showLoadingState();
@@ -203,7 +232,49 @@
 
         // Setup TaskQueue integration for analysis progress tracking
         setupTaskQueueIntegration();
+
+        // After the saved filter, which a missing channel may have to switch off
+        document.addEventListener('youtube:changed', ({ detail }) => onYouTubeChanged(detail));
+        // They may have arrived before (youtube.js tells when they fail). Without them
+        // a channel cannot be open
+        window.YouTube.ready.then(onYouTubeChanged, () => {
+            if (currentChannelId) closeChannel();
+        });
     });
+
+    // The connected YouTube channels: their filters, and their videos read again.
+    // When they change (one connected, one disconnected) the cards change too.
+    function onYouTubeChanged(status) {
+        const key = status.channels.map(channel => channel.channel_id).sort().join(',');
+        const changed = youtubeChannels !== null && key !== youtubeChannels;
+        youtubeChannels = key;
+        renderDirectoryList();
+        // The channel open last time, once its channels are known; one disconnected closes
+        if (currentChannelId) {
+            const channel = status.channels.find(item => item.channel_id === currentChannelId);
+            if (!channel) {
+                closeChannel();
+            } else if (!channelShown) {
+                selectChannel(channel);
+            }
+        }
+        if (!key && YOUTUBE_FILTERS.includes(currentFilter)) {
+            // Its filter is off without a channel: the library shows every video again
+            setFilter('all');
+        } else if (filterCounts) {
+            renderFilterChips(filterCounts);
+        }
+        // A channel connected again has no uploads read (disconnecting forgot them)
+        if (key && (changed || key !== youtubeSynced)) {
+            syncYouTube({ reload: changed });
+        } else if (changed && sourceOpen()) {
+            loadVideos();
+        }
+    }
+
+    function sourceOpen() {
+        return currentDirectoryId !== null || currentChannelId !== null;
+    }
 
     // ========================================================================
     // DIRECTORY SELECTOR
@@ -251,10 +322,10 @@
                     selectDirectory(dir);
                 } else {
                     // Saved directory no longer exists
-                    clearDirectorySelection();
+                    clearSourceSelection();
                 }
             }
-            if (!currentDirectoryId) showNoDirectoryState();
+            if (!sourceOpen()) showNoDirectoryState();
         } catch (error) {
             console.error('Error loading directories:', error);
             ThumbnailApp.showToast(t('errors.load_directories'), 'error');
@@ -277,18 +348,16 @@
         return [dir.path, t('directory.alternatives_label') + ':', ...dir.alternative_paths].join('\n');
     }
 
+    // The folders, then the connected YouTube channels (without one, the section says how to connect it)
     function renderDirectoryList() {
-        if (directories.length === 0) {
-            directoryList.innerHTML = `
+        const folders = !directoriesLoaded ? `
+                <div class="directory-empty">${t('common.loading')}</div>
+            ` : directories.length === 0 ? `
                 <div class="directory-empty">
                     <p>${t('directory.no_directories')}</p>
                     <p>${t('directory.add_below')}</p>
                 </div>
-            `;
-            return;
-        }
-
-        directoryList.innerHTML = directories.map(dir => `
+            ` : directories.map(dir => `
             <div class="directory-item ${dir.id === currentDirectoryId ? 'active' : ''}" data-id="${dir.id}">
                 <div class="directory-item-info">
                     <div class="directory-item-name">${escapeHtml(getDirectoryLabel(dir))}</div>
@@ -304,14 +373,41 @@
                         title="${t('directory.delete_title')}" aria-label="${t('directory.delete_title')}">${ThumbnailApp.icon('trash', 'icon-sm')}</button>
             </div>
         `).join('');
+        const channels = window.YouTube.get()?.channels ?? [];
+        const channelItems = channels.length === 0 ? `
+                <div class="directory-item is-disabled" aria-disabled="true">
+                    ${ThumbnailApp.icon('youtube')}
+                    <div class="directory-item-info">
+                        <div class="directory-item-name">${escapeHtml(t('youtube.library.no_channel'))}</div>
+                        <div class="directory-item-path">${escapeHtml(t('youtube.library.no_channel_hint'))}</div>
+                    </div>
+                </div>
+            ` : channels.map(channel => `
+                <div class="directory-item ${channel.channel_id === currentChannelId ? 'active' : ''}" data-channel-id="${escapeHtml(channel.channel_id)}">
+                    ${window.YouTube.avatar(channel)}
+                    <div class="directory-item-info">
+                        <div class="directory-item-name">${escapeHtml(channel.title)}</div>
+                        <div class="directory-item-path">${escapeHtml(channel.handle ?? '')}</div>
+                    </div>
+                </div>
+            `).join('');
+        directoryList.innerHTML = `<div class="directory-section">${escapeHtml(t('youtube.library.folders'))}</div>${folders}`
+            + `<div class="directory-section">${escapeHtml(t('youtube.library.channels'))}</div>${channelItems}`;
 
-        directoryList.querySelectorAll('.directory-item').forEach(item => {
+        directoryList.querySelectorAll('.directory-item[data-id]').forEach(item => {
             item.addEventListener('click', (e) => {
                 if (e.target.closest('.directory-item-edit, .directory-item-delete')) {
                     return; // Handled by the edit and delete buttons
                 }
                 const dir = directories.find(d => d.id === parseInt(item.dataset.id));
                 selectDirectory(dir);
+                toggleDirectoryDropdown(false);
+            });
+        });
+
+        directoryList.querySelectorAll('.directory-item[data-channel-id]').forEach(item => {
+            item.addEventListener('click', () => {
+                selectChannel(channels.find(channel => channel.channel_id === item.dataset.channelId));
                 toggleDirectoryDropdown(false);
             });
         });
@@ -345,33 +441,98 @@
         const changed = currentDirectoryId !== dir.id;
         currentDirectoryId = dir.id;
         localStorage.setItem('activeDirectoryId', dir.id);
+        forgetChannel();
+        showSourceKind();
 
         directoryName.textContent = getDirectoryLabel(dir);
         directoryCurrent.title = dir.path;
         scanBtn.disabled = false;
         updateDirectorySubtitle(dir);
-
-        directoryList.querySelectorAll('.directory-item').forEach(item => {
-            item.classList.toggle('active', parseInt(item.dataset.id) === dir.id);
-        });
+        markActiveSource();
 
         if (changed) {
             currentPage = 1;
+            filterCounts = null;
             clearSelection();
             showLoadingState();
         }
         loadVideos();
     }
 
-    function clearDirectorySelection() {
+    // A connected channel's videos as the library: what each is on YouTube and in the folders
+    function selectChannel(channel) {
+        const changed = currentChannelId !== channel.channel_id || !channelShown;
         currentDirectoryId = null;
         localStorage.removeItem('activeDirectoryId');
+        currentChannelId = channel.channel_id;
+        localStorage.setItem('activeChannelId', channel.channel_id);
+        channelShown = true;
+        showSourceKind();
+
+        directoryName.textContent = channel.title;
+        directoryCurrent.title = channel.handle ?? channel.title;
+        markActiveSource();
+
+        if (changed) {
+            currentPage = 1;
+            filterCounts = null;
+            channelTotals = null;
+            directorySubtitle.innerHTML = skeletonText(260);
+            clearSelection();
+            showLoadingState();
+        }
+        loadVideos();
+    }
+
+    function forgetChannel() {
+        currentChannelId = null;
+        channelShown = false;
+        localStorage.removeItem('activeChannelId');
+    }
+
+    // The open channel is no longer connected (or the channels cannot be read)
+    function closeChannel() {
+        clearSourceSelection();
+        if (directoriesLoaded) showNoDirectoryState();
+    }
+
+    function clearSourceSelection() {
+        currentDirectoryId = null;
+        localStorage.removeItem('activeDirectoryId');
+        forgetChannel();
+        showSourceKind();
         directoryName.textContent = t('header.select_directory');
         directoryCurrent.title = '';
         directorySubtitle.textContent = '';
         scanBtn.disabled = true;
         libraryControls.classList.add('hidden');
+        filterCounts = null;
+        markActiveSource();
         clearSelection();
+    }
+
+    function markActiveSource() {
+        directoryList.querySelectorAll('.directory-item').forEach(item => {
+            item.classList.toggle('active', currentChannelId
+                ? item.dataset.channelId === currentChannelId
+                : parseInt(item.dataset.id) === currentDirectoryId);
+        });
+    }
+
+    // What changes between a folder and a channel: the icon, the header action, the sorts, selecting
+    function showSourceKind() {
+        const channel = currentChannelId !== null;
+        directoryIcon.setAttribute('href', channel ? '#i-youtube' : '#i-folder');
+        scanBtn.classList.toggle('hidden', channel);
+        channelSyncBtn.classList.toggle('hidden', !channel);
+        // The channel's videos have no bulk actions (disabled too: its label holds the results count)
+        selectPageCheckbox.classList.toggle('hidden', channel);
+        selectPageCheckbox.disabled = channel;
+        videoSearch.placeholder = t(channel ? 'youtube.library.search_placeholder' : 'index.search_placeholder');
+        const sorts = channel ? CHANNEL_SORTS : SORTS;
+        const prefix = channel ? 'youtube.library.sort.' : 'index.sort.';
+        videoSort.innerHTML = sorts.map(sort => `<option value="${sort}">${escapeHtml(t(prefix + sort))}</option>`).join('');
+        videoSort.value = channel ? channelSort : currentSort;
     }
 
     function updateDirectorySubtitle(dir) {
@@ -389,7 +550,7 @@
             }
 
             if (currentDirectoryId === dirId) {
-                clearDirectorySelection();
+                clearSourceSelection();
                 showNoDirectoryState();
             }
 
@@ -597,32 +758,61 @@
         videoSearch.addEventListener('input', applySearch);
 
         videoSort.addEventListener('change', () => {
-            currentSort = videoSort.value;
-            localStorage.setItem('videoSort', currentSort);
+            if (currentChannelId) {
+                channelSort = videoSort.value;
+                localStorage.setItem('channelSort', channelSort);
+            } else {
+                currentSort = videoSort.value;
+                localStorage.setItem('videoSort', currentSort);
+            }
             currentPage = 1;
             clearSelection();
             loadVideos();
         });
     }
 
+    // The filter of what is open (a folder's or a channel's)
     function setFilter(filter) {
-        if (filter === currentFilter) return;
-        currentFilter = filter;
-        localStorage.setItem('videoStatusFilter', filter);
+        if (currentChannelId) {
+            if (filter === channelFilter) return;
+            channelFilter = filter;
+            localStorage.setItem('channelFilter', filter);
+        } else {
+            if (filter === currentFilter) return;
+            currentFilter = filter;
+            localStorage.setItem('videoStatusFilter', filter);
+        }
         currentPage = 1;
         clearSelection();
-        loadVideos();
+        if (sourceOpen()) loadVideos();
     }
 
-    // Without counts (still loading) each count is a placeholder
+    // Without counts (still loading) each count is a placeholder; without a
+    // YouTube channel its filters stay visible but disabled
     function renderFilterChips(counts) {
-        filterChips.innerHTML = FILTERS.map(filter => `
-            <button type="button" class="chip ${filter === currentFilter ? 'active' : ''} ${counts?.[filter] === 0 ? 'empty' : ''}"
-                    data-filter="${filter}" aria-pressed="${filter === currentFilter}">
-                <span>${t('index.filters.' + filter)}</span>
+        const youtubeOff = !window.YouTube.get()?.channels.length;
+        const active = currentChannelId ? channelFilter : currentFilter;
+        const chip = (filter, label, iconName, disabled) => `
+            <button type="button" class="chip ${filter === active ? 'active' : ''} ${counts?.[filter] === 0 ? 'empty' : ''}"
+                    data-filter="${filter}" aria-pressed="${filter === active}"
+                    ${disabled ? `disabled title="${escapeHtml(t('index.filters.youtube_off'))}"` : ''}>
+                ${iconName ? ThumbnailApp.icon(iconName) : ''}
+                <span>${escapeHtml(label)}</span>
                 ${counts ? `<span class="chip-count">${counts[filter]}</span>` : '<span class="chip-count skeleton"></span>'}
             </button>
-        `).join('');
+        `;
+        const divider = '<span class="filter-divider" aria-hidden="true"></span>';
+        if (currentChannelId) {
+            const channelChip = (filter) => chip(filter, t('youtube.library.filters.' + filter),
+                filter === 'in_folders' ? 'folder' : null, false);
+            filterChips.innerHTML = CHANNEL_FILTERS.map(channelChip).join('') + divider
+                + CHANNEL_LINK_FILTERS.map(channelChip).join('');
+        } else {
+            filterChips.innerHTML = STATUS_FILTERS.map(filter => chip(filter, t('index.filters.' + filter), null, false)).join('')
+                + divider
+                + YOUTUBE_FILTERS.map(filter => chip(filter, t('index.filters.' + filter),
+                    filter === 'youtube_linked' ? 'youtube' : null, youtubeOff)).join('');
+        }
 
         filterChips.querySelectorAll('.chip').forEach(chip => {
             chip.addEventListener('click', () => setFilter(chip.dataset.filter));
@@ -634,6 +824,11 @@
     // ========================================================================
 
     async function loadVideos() {
+        if (currentChannelId) {
+            await loadChannelVideos();
+            return;
+        }
+        const request = ++videosRequest;
         const directoryId = currentDirectoryId;
         hidePagination();
 
@@ -652,8 +847,8 @@
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const data = await response.json();
 
-            // A newer directory selection superseded this request
-            if (directoryId !== currentDirectoryId) return;
+            // A newer selection, filter, search or page superseded this request
+            if (request !== videosRequest) return;
 
             totalFilteredVideos = data.total;
             filterCounts = data.counts;
@@ -684,7 +879,69 @@
                 renderPagination();
             }
         } catch (error) {
+            if (request !== videosRequest) return;
             console.error('Error loading videos:', error);
+            videoGrid.innerHTML = `<div class="error">${t('errors.load_videos')}: ${escapeHtml(error.message)}</div>`;
+        }
+    }
+
+    // The open channel's videos as last read from YouTube (the header button reads them again)
+    async function loadChannelVideos() {
+        const request = ++videosRequest;
+        const search = currentSearch;
+        hidePagination();
+        const params = new URLSearchParams({
+            channel: currentChannelId,
+            filter: channelFilter,
+            sort: channelSort,
+            skip: (currentPage - 1) * PAGE_SIZE,
+            limit: PAGE_SIZE
+        });
+        if (search) {
+            params.set('search', search);
+        }
+
+        try {
+            const response = await fetch(`/api/youtube/channel-videos?${params}`);
+            if (!response.ok) throw new Error(await ThumbnailApp.readApiError(response));
+            const data = await response.json();
+
+            // A newer selection, filter, search or page superseded this request
+            if (request !== videosRequest) return;
+
+            totalFilteredVideos = data.total;
+            filterCounts = data.counts;
+            // The counts are of the search: the channel's whole numbers come from a load without one
+            if (!search) channelTotals = {all: data.counts.all, in_folders: data.counts.in_folders};
+            directorySubtitle.textContent = channelTotals ? t('youtube.library.subtitle', {
+                videos: t(channelTotals.all === 1 ? 'video.count_one' : 'video.count_other', {count: channelTotals.all}),
+                in_folders: channelTotals.in_folders
+            }) : t('youtube.library.subtitle_short');
+            renderFilterChips(data.counts);
+            resultsSummary.textContent = t(data.total === 1 ? 'index.results_one' : 'index.results_other', {count: data.total});
+
+            if (data.videos.length === 0 && currentPage > 1) {
+                currentPage = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
+                loadVideos();
+                return;
+            }
+
+            pageVideos = new Map();
+            clearSelection();
+            if (data.videos.length === 0) {
+                renderEmptyState(data.counts);
+            } else {
+                videoGrid.replaceChildren(...data.videos.map(createChannelCard));
+                initializeActiveAnalysisOverlays();
+            }
+
+            updateSelectionUI();
+            if (totalFilteredVideos > PAGE_SIZE) {
+                renderPagination();
+            }
+        } catch (error) {
+            if (request !== videosRequest) return;
+            console.error('Error loading channel videos:', error);
             videoGrid.innerHTML = `<div class="error">${t('errors.load_videos')}: ${escapeHtml(error.message)}</div>`;
         }
     }
@@ -700,6 +957,14 @@
             title = t('index.empty.no_search_results', {query: currentSearch});
             hint = t('index.empty.no_search_results_hint');
             action = { label: t('index.empty.clear_search'), run: () => { videoSearch.value = ''; videoSearch.dispatchEvent(new Event('input')); } };
+        } else if (currentChannelId && counts.all === 0) {
+            iconName = 'youtube';
+            title = t('youtube.library.empty.none');
+            hint = t('youtube.library.empty.none_hint');
+            action = { label: t('youtube.library.sync'), run: refreshChannel };
+        } else if (currentChannelId) {
+            title = t('youtube.library.empty.filter_' + channelFilter);
+            action = { label: t('index.empty.show_all'), run: () => setFilter('all') };
         } else if (currentFilter === 'all' && counts.hidden === 0) {
             iconName = 'film';
             title = t('empty_state.no_videos');
@@ -814,6 +1079,7 @@
         }
 
         card.querySelector('.video-meta').innerHTML = renderVideoMeta(video, view);
+        renderVideoYouTube(card, video, isHiddenView);
 
         // Selection
         const checkbox = card.querySelector('.video-checkbox');
@@ -892,10 +1158,45 @@
         return parts.join('');
     }
 
+    // The video on the owner's channel: how it is there, or a channel video that may be it
+    function renderVideoYouTube(card, video, isHiddenView) {
+        const body = card.querySelector('.video-body');
+        const link = video.youtube?.link;
+        const suggestion = video.youtube?.suggestion;
+        if (link) {
+            body.insertAdjacentHTML('beforeend',
+                `<div class="video-youtube">${window.YouTube.statusChip(link)}${window.YouTube.sendChip(link)}</div>`);
+        } else if (suggestion && !isHiddenView) {
+            card.classList.add('has-youtube-suggestion');
+            body.insertAdjacentHTML('beforeend', `
+                <div class="video-youtube-suggestion">
+                    <p>${ThumbnailApp.icon('youtube')}<span>${escapeHtml(t('youtube.card.suggestion', {title: suggestion.title}))}</span></p>
+                    <div class="video-youtube-suggestion-actions">
+                        <button type="button" class="btn btn-small btn-primary" data-suggestion="yes">${escapeHtml(t('youtube.card.link_yes'))}</button>
+                        <button type="button" class="btn btn-small btn-secondary" data-suggestion="no">${escapeHtml(t('youtube.card.link_no'))}</button>
+                    </div>
+                </div>
+            `);
+            body.querySelector('[data-suggestion="yes"]').addEventListener('click', () => linkVideo(video, suggestion));
+            body.querySelector('[data-suggestion="no"]').addEventListener('click', () => refuseSuggestion(video));
+        }
+    }
+
     function buildCardMenu(video, view, isHiddenView) {
         const items = [];
         if (view.kind === 'ready') {
             items.push({ label: t('index.card.open'), icon: 'arrow-right', onSelect: () => openVideo(video.id) });
+        }
+        const link = video.youtube?.link;
+        if (link) {
+            items.push({
+                label: t('youtube.card.view'), icon: 'youtube',
+                onSelect: () => window.open(window.YouTube.watchUrl(link.youtube_video_id), '_blank', 'noopener'),
+            });
+            items.push({
+                label: t('youtube.card.unlink'), icon: 'link',
+                onSelect: () => unlinkVideo(video.id, video.filename, link.title ?? link.youtube_video_id),
+            });
         }
         if (isHiddenView) {
             items.push({ label: t('index.card.show'), icon: 'eye', onSelect: () => showVideo(video.id) });
@@ -911,6 +1212,238 @@
 
     function openVideo(videoId) {
         window.location.href = `/video/${videoId}`;
+    }
+
+    function openOnYouTube(youtubeVideoId) {
+        window.open(window.YouTube.watchUrl(youtubeVideoId), '_blank', 'noopener');
+    }
+
+    /**
+     * A video of the open channel: how it is on YouTube and, when it is linked,
+     * the local video (its folder, thumbnails, whether YouTube has them). One no
+     * local video has may come with the never linked local video of its title.
+     * @param {Object} row - A video of /api/youtube/channel-videos
+     */
+    function createChannelCard(row) {
+        const template = document.getElementById('videoCardTemplate');
+        const card = template.content.cloneNode(true).querySelector('.video-card');
+        const local = row.video;
+        card.querySelector('.video-select').remove();
+        card.dataset.youtubeId = row.youtube_video_id;
+        // Its analysis, if one runs, shows over the card
+        if (local) card.dataset.id = local.id;
+
+        const nameEl = card.querySelector('.video-name');
+        nameEl.textContent = row.title;
+        nameEl.title = row.title;
+
+        const img = card.querySelector('img');
+        img.referrerPolicy = 'no-referrer';
+        img.src = row.thumbnail_url ?? '/static/img/placeholder.svg';
+        img.alt = row.title;
+
+        const [tone, label] = channelPill(row);
+        const pill = card.querySelector('.status-pill');
+        pill.textContent = label;
+        pill.classList.add(`tone-${tone}`);
+
+        const duration = card.querySelector('.video-duration');
+        if (local?.duration_seconds) {
+            duration.textContent = ThumbnailApp.formatDuration(local.duration_seconds);
+        } else {
+            duration.remove();
+        }
+
+        const body = card.querySelector('.video-body');
+        const primary = card.querySelector('.video-primary-action');
+        const moreBtn = card.querySelector('.video-more');
+        if (local) {
+            const folder = local.directory ? getDirectoryLabel(local.directory) : t('youtube.library.no_folder');
+            card.querySelector('.video-meta').innerHTML =
+                `<span>${ThumbnailApp.icon('folder')}${escapeHtml(folder)}</span>`
+                + (local.thumbnail_count > 0
+                    ? `<span>${ThumbnailApp.icon('image')}${escapeHtml(thumbnailsLabel(local.thumbnail_count))}</span>`
+                    : `<span>${escapeHtml(t('youtube.library.no_thumbnails'))}</span>`);
+            const chips = window.YouTube.sendChip(local) + launchWarning(row);
+            if (chips) body.insertAdjacentHTML('beforeend', `<div class="video-youtube">${chips}</div>`);
+
+            if (local.thumbnail_count === 0) {
+                setButton(primary, 'image', t('youtube.library.create_thumbnails'), 'btn-primary');
+            } else {
+                setButton(primary, 'arrow-right', t('index.card.open'), 'btn-secondary');
+            }
+            primary.addEventListener('click', () => openVideo(local.id));
+            moreBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                ThumbnailApp.showMenu(moreBtn, [
+                    { label: t('index.card.open'), icon: 'arrow-right', onSelect: () => openVideo(local.id) },
+                    { label: t('youtube.card.view'), icon: 'youtube', onSelect: () => openOnYouTube(row.youtube_video_id) },
+                    { label: t('youtube.card.unlink'), icon: 'link', onSelect: () => unlinkVideo(local.id, local.filename, row.title) },
+                ]);
+            });
+            card.classList.add('openable');
+            card.tabIndex = 0;
+            card.addEventListener('click', (e) => {
+                if (!e.target.closest('button, input, label, a')) openVideo(local.id);
+            });
+            card.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' && e.target === card) openVideo(local.id);
+            });
+        } else {
+            card.querySelector('.video-meta').innerHTML =
+                `<span>${ThumbnailApp.icon('youtube')}${escapeHtml(t('youtube.library.only_youtube'))}</span>`;
+            renderChannelSuggestion(card, row);
+            setButton(primary, 'youtube', t('youtube.card.view'), 'btn-secondary');
+            primary.addEventListener('click', () => openOnYouTube(row.youtube_video_id));
+            moreBtn.remove();
+        }
+        return card;
+    }
+
+    // [tone, label] of how a channel video is on YouTube
+    function channelPill(row) {
+        if (row.privacy_status === 'private' && row.publish_at) {
+            return ['info', t('youtube.card.scheduled', {date: window.YouTube.formatPublishDate(row.publish_at)})];
+        }
+        const pill = {
+            public: ['success', t('youtube.card.public')],
+            unlisted: ['neutral', t('youtube.card.unlisted')],
+            private: ['neutral', t('youtube.card.private')],
+        }[row.privacy_status];
+        if (!pill) throw new Error(`Unknown YouTube privacy status: ${row.privacy_status}`);
+        return pill;
+    }
+
+    // A scheduled video of the folders that comes out without a thumbnail made here
+    function launchWarning(row) {
+        if (row.video.thumbnail_count > 0 || row.privacy_status !== 'private' || !row.publish_at) return '';
+        const day = (date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
+        const days = Math.round((day(new Date(row.publish_at)) - day(new Date())) / 86400000);
+        if (days < 0) return '';
+        const label = days === 0 ? t('youtube.library.no_thumbnail_today')
+            : days === 1 ? t('youtube.library.no_thumbnail_tomorrow')
+            : t('youtube.library.no_thumbnail_days', {count: days});
+        return `<span class="youtube-chip is-warning">${ThumbnailApp.icon('alert')}${escapeHtml(label)}</span>`;
+    }
+
+    // The local video, never linked, whose name is this channel video's title
+    function renderChannelSuggestion(card, row) {
+        const suggestion = row.suggestion;
+        if (!suggestion) return;
+        const body = card.querySelector('.video-body');
+        card.classList.add('has-youtube-suggestion');
+        body.insertAdjacentHTML('beforeend', `
+            <div class="video-youtube-suggestion">
+                <p>${ThumbnailApp.icon('folder')}<span>${escapeHtml(t('youtube.library.suggestion', {video: ThumbnailApp.formatVideoName(suggestion.filename)}))}</span></p>
+                <div class="video-youtube-suggestion-actions">
+                    <button type="button" class="btn btn-small btn-primary" data-suggestion="yes">${escapeHtml(t('youtube.card.link_yes'))}</button>
+                    <button type="button" class="btn btn-small btn-secondary" data-suggestion="no">${escapeHtml(t('youtube.card.link_no'))}</button>
+                </div>
+            </div>
+        `);
+        body.querySelector('[data-suggestion="yes"]').addEventListener('click', () =>
+            linkVideo(suggestion, {youtube_video_id: row.youtube_video_id, title: row.title}));
+        body.querySelector('[data-suggestion="no"]').addEventListener('click', () => refuseSuggestion(suggestion));
+    }
+
+    // ========================================================================
+    // YOUTUBE
+    // ========================================================================
+
+    // Once per page and set of channels until it works (the server reads them
+    // from YouTube only when its last read is old), and after a scan finds videos:
+    // local videos are linked by file name. reload: the cards must change anyway.
+    // channel: read now that channel only (its "Refresh from YouTube"), after the read running.
+    function syncYouTube({ reload = false, channel = null } = {}) {
+        const key = youtubeChannels;
+        // An ordinary read already on its way is enough
+        if (!channel && youtubeSyncing === key) return youtubeSyncs;
+        if (!channel) youtubeSyncing = key;
+        youtubeSyncs = youtubeSyncs.then(() => readChannels(key, reload, channel));
+        return youtubeSyncs;
+    }
+
+    // Never fails: a failed read is told with a toast
+    async function readChannels(key, reload, channel) {
+        let result;
+        try {
+            result = await window.YouTube.sync(channel ? { force: true, channel } : {});
+            if (!channel) youtubeSynced = key;
+        } catch (error) {
+            ThumbnailApp.showToast(t('youtube.sync_failed', {error: error.message}), 'error');
+            if (reload && sourceOpen()) loadVideos();
+            return;
+        } finally {
+            if (!channel && youtubeSyncing === key) youtubeSyncing = '';
+        }
+        if (result.linked) ThumbnailApp.showToast(t('youtube.sync_linked', {count: result.linked}), 'success');
+        if (result.unlinked) ThumbnailApp.showToast(t('youtube.sync_unlinked', {count: result.unlinked}), 'warning');
+        if ((result.changed || reload) && sourceOpen()) loadVideos();
+    }
+
+    async function refreshChannel() {
+        channelSyncBtn.disabled = true;
+        channelSyncBtn.querySelector('.icon').classList.add('icon-spin');
+        try {
+            await syncYouTube({ reload: true, channel: currentChannelId });
+        } finally {
+            channelSyncBtn.disabled = false;
+            channelSyncBtn.querySelector('.icon').classList.remove('icon-spin');
+        }
+    }
+
+    async function linkVideo(video, suggestion) {
+        try {
+            const response = await fetch(`/api/youtube/links/${video.id}`, {
+                method: 'PUT',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({youtube_video_id: suggestion.youtube_video_id})
+            });
+            if (!response.ok) throw new Error(await ThumbnailApp.readApiError(response));
+        } catch (error) {
+            ThumbnailApp.showToast(t('youtube.card.link_failed', {error: error.message}), 'error');
+            return;
+        }
+        const name = ThumbnailApp.formatVideoName(video.filename);
+        ThumbnailApp.showToast(t('youtube.card.linked_done', {video: name, title: suggestion.title}), 'success');
+        loadVideos();
+    }
+
+    // Not that channel video: it is never suggested or linked by name again
+    async function refuseSuggestion(video) {
+        try {
+            const response = await fetch(`/api/youtube/links/${video.id}`, { method: 'DELETE' });
+            if (!response.ok) throw new Error(await ThumbnailApp.readApiError(response));
+        } catch (error) {
+            ThumbnailApp.showToast(t('youtube.card.unlink_failed', {error: error.message}), 'error');
+            return;
+        }
+        loadVideos();
+    }
+
+    /**
+     * @param {number} videoId - The local video
+     * @param {string} filename - Its file name
+     * @param {string} title - The channel video it is linked to
+     */
+    async function unlinkVideo(videoId, filename, title) {
+        const name = ThumbnailApp.formatVideoName(filename);
+        const confirmed = await ThumbnailApp.showModal({
+            title: t('youtube.card.unlink_title', {video: name}),
+            message: t('youtube.card.unlink_text', {title}),
+            type: 'warning',
+            confirmText: t('youtube.card.unlink')
+        });
+        if (!confirmed) return;
+        try {
+            const response = await fetch(`/api/youtube/links/${videoId}`, {method: 'DELETE'});
+            if (!response.ok) throw new Error(await ThumbnailApp.readApiError(response));
+        } catch (error) {
+            ThumbnailApp.showToast(t('youtube.card.unlink_failed', {error: error.message}), 'error');
+            return;
+        }
+        ThumbnailApp.showToast(t('youtube.card.unlinked_done', {video: name}), 'success');
+        loadVideos();
     }
 
     // ========================================================================
@@ -1000,6 +1533,7 @@
 
     function setupScan() {
         scanBtn.addEventListener('click', scanDirectory);
+        channelSyncBtn.addEventListener('click', refreshChannel);
     }
 
     async function scanDirectory() {
@@ -1024,6 +1558,8 @@
 
             // Refresh directory counts and the list
             await loadDirectories();
+            // New videos may be on the channel already
+            if (data.new > 0 && youtubeChannels) syncYouTube();
         } catch (error) {
             console.error('Error scanning:', error);
             ThumbnailApp.showToast(t('directory.scan_error') + ': ' + error.message, 'error');
@@ -1337,9 +1873,9 @@
 
     /**
      * Whether the selection holds videos without analysis and videos already
-     * analyzed. Across pages only the filter counts tell; the hidden filter has
-     * no counts by status, so both actions show there and say it themselves
-     * when they find nothing to do.
+     * analyzed. Across pages only the filter counts tell; the hidden and
+     * YouTube filters have no counts by status, so both actions show there and
+     * say it themselves when they find nothing to do.
      * @returns {Object} pending and analyzed, booleans
      */
     function selectionKinds() {
@@ -1347,7 +1883,7 @@
             const kinds = [...selectedIds].map(id => getStatusView(pageVideos.get(id).status).kind);
             return { pending: kinds.includes('pending'), analyzed: kinds.includes('ready') };
         }
-        if (currentFilter === 'hidden') {
+        if (currentFilter === 'hidden' || YOUTUBE_FILTERS.includes(currentFilter)) {
             return { pending: true, analyzed: true };
         }
         if (currentFilter === 'all') {

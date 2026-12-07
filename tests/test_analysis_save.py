@@ -1,6 +1,7 @@
 """Saving a clustering result: each frame once, both views, references by quality."""
 
 import re
+import asyncio
 import sys
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
@@ -13,7 +14,7 @@ from PIL import Image
 import config
 from services.analysis_service import AnalysisService
 from services.face_index import centroid_from_blob
-from tests.conftest import insert_video, portrait
+from tests.conftest import insert_job, insert_video, portrait
 from utils import VideoOutput
 
 LEFT_FACE = [40.0, 40.0, 100.0, 110.0]
@@ -189,7 +190,7 @@ async def test_black_and_white_frames_are_not_picked_as_references(test_db, clus
 
 async def test_rerunning_from_the_cache_needs_the_faces(test_db, clustered_video):
     video_id, output = clustered_video
-    (output.output_dir / 'clustering_result.json').write_bytes(orjson.dumps({'faces_fingerprint': [output.faces_file.stat().st_mtime_ns, output.faces_file.stat().st_size], 'clusters': [
+    (output.output_dir / 'clustering_result.json').write_bytes(orjson.dumps({'parameters': {'eps': 0.5, 'min_samples': 3}, 'faces_fingerprint': [output.faces_file.stat().st_mtime_ns, output.faces_file.stat().st_size], 'clusters': [
         {'cluster_index': 0, 'frames': [], 'representative_frame': ''}
     ]}))
 
@@ -352,3 +353,130 @@ async def test_analysis_picks_the_best_face_there_is_when_every_one_has_problems
     refs = [ref for ref in await __import__("services.reference_service", fromlist=["x"]).ReferenceService(test_db).list(video_id)
             if ref["role"] == "face" and ref["primary"]]
     assert refs and all(ref["automatic"] for ref in refs)
+
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("Late reference failure"), asyncio.CancelledError()])
+async def test_failed_clustering_rolls_back_before_publishing_failure(test_db, clustered_video, monkeypatch, failure):
+    video, output = clustered_video
+    service = AnalysisService(test_db)
+    await service._run_clustering(video, output, True, 0.5, 3)
+
+    async def snapshot():
+        rows = {"inputs": (await service.get_video(video))["clustering_inputs"]}
+        for table in ("clusters", "video_frames", "cluster_frame_assignments", "visual_references"):
+            async with test_db.execute(f"SELECT * FROM {table} ORDER BY rowid") as cursor:
+                rows[table] = await cursor.fetchall()
+        return rows
+
+    before = await snapshot()
+    insert = service._insert_assignments
+
+    async def fail_after_inserting(*args):
+        await insert(*args)
+        raise failure
+
+    monkeypatch.setattr(service, "_insert_assignments", fail_after_inserting)
+    with pytest.raises(type(failure)):
+        await service._run_clustering(video, output, True, 0.6, 3)
+    await service.update_video_status(video, "error", "Analysis failed")
+    assert await snapshot() == before
+
+
+@pytest.fixture
+def cached_analysis_steps(monkeypatch):
+    from services import analysis_service, body_references, portrait_quality
+
+    def cached_faces(frames, output, cancellation_check):
+        return SimpleNamespace(all_faces=orjson.loads(output.faces_file.read_bytes())["all_faces"])
+
+    monkeypatch.setattr(analysis_service, "process_video_scenes",
+                        lambda path, output, check: (True, list(output.frames_dir.glob("*.jpg"))))
+    monkeypatch.setattr(analysis_service, "process_faces", cached_faces)
+    monkeypatch.setattr(portrait_quality, "enrich_portraits", lambda *args: None)
+    monkeypatch.setattr(body_references, "ensure_body_index", lambda *args: None)
+    monkeypatch.setattr(analysis_service, "transcribe_video", lambda *args: "Transcript")
+
+
+@pytest.mark.parametrize("existing_library", [False, True], ids=["saved-inputs", "existing-edited-library"])
+async def test_clustering_retry_keeps_manual_edits_and_job_links(
+    test_db, clustered_video, cached_analysis_steps, existing_library
+):
+    from services.reference_service import ReferenceService
+
+    video, output = clustered_video
+    await _save(test_db, video, output)
+    person = (await test_db.execute_fetchall(
+        "SELECT id FROM clusters WHERE video_id = ? AND view_mode = 'person' AND cluster_index = 0", [video]
+    ))[0][0]
+    await test_db.execute("UPDATE clusters SET label = 'Ana', description = 'Host' WHERE id = ?", [person])
+    await ReferenceService(test_db).replace_person_faces(video, person, [_name(0, 10)])
+    job = await insert_job(test_db, video, person, 'completed', progress=100)
+    if existing_library:
+        # Older libraries had an edited summary on disk and no record of the inputs in SQLite.
+        from database.db import _run_migrations
+
+        await test_db.execute("ALTER TABLE videos DROP COLUMN clustering_inputs")
+        await test_db.commit()
+        await _run_migrations(test_db)
+        (output.output_dir / "clustering_result.json").write_bytes(orjson.dumps({
+            "parameters": {"eps": 0.5, "min_samples": 3}, "clusters": [{"top_frames": [_name(0, 10)]}]
+        }))
+
+    async def edited_person():
+        return await test_db.execute_fetchall("""
+            SELECT c.id, c.label, c.description, r.id, r.data FROM generation_job_clusters j
+            JOIN clusters c ON c.id = j.cluster_id
+            JOIN visual_references r ON r.person_id = c.id AND r.role = 'face'
+            WHERE j.job_id = ?
+        """, [job])
+
+    before = await edited_person()
+    assert len(before) == 1 and before[0][:3] == (person, 'Ana', 'Host')
+    service = AnalysisService(test_db)
+    await service.update_video_status(video, "error", "Transcription failed")
+    await service.run_full_analysis(video)
+    assert (await service.get_video(video))["status"] == "analyzed"
+    assert await edited_person() == before
+
+
+@pytest.mark.parametrize("change", ["faces", "eps", "min_samples"])
+async def test_changed_clustering_inputs_recompute_off_the_event_loop(test_db, clustered_video, monkeypatch, change):
+    import threading
+
+    video, output = clustered_video
+    await _save(test_db, video, output)
+    module = sys.modules["face_clustering"]
+    result = module.run_clustering_pipeline()
+    stat = output.faces_file.stat()
+    cache = dict(result, parameters={"eps": 0.5, "min_samples": 3},
+                 faces_fingerprint=[stat.st_mtime_ns, stat.st_size])
+    (output.output_dir / "clustering_result.json").write_bytes(orjson.dumps(cache))
+    if change == "faces":
+        faces = orjson.loads(output.faces_file.read_bytes())
+        faces["all_faces"].pop()
+        output.faces_file.write_bytes(orjson.dumps(faces))
+    eps = 0.6 if change == "eps" else 0.5
+    min_samples = 4 if change == "min_samples" else 3
+    calls = []
+
+    def cluster(**kwargs):
+        calls.append((threading.get_ident(), kwargs))
+        return result
+
+    monkeypatch.setattr(module, "run_clustering_pipeline", cluster)
+    await AnalysisService(test_db)._run_clustering(video, output, False, eps, min_samples)
+    assert len(calls) == 1 and calls[0][0] != threading.get_ident()
+    assert (calls[0][1]["eps"], calls[0][1]["min_samples"]) == (eps, min_samples)
+
+
+async def test_retry_with_no_faces_removes_previous_people(test_db, clustered_video, cached_analysis_steps, monkeypatch):
+    video, output = clustered_video
+    await _save(test_db, video, output)
+    output.faces_file.write_bytes(orjson.dumps({"all_faces": []}))
+    monkeypatch.delitem(sys.modules, "face_clustering")  # Exercise the real empty result.
+    service = AnalysisService(test_db)
+    await service.run_full_analysis(video)
+    assert (await service.get_video(video))["status"] == "analyzed"
+    assert await test_db.execute_fetchall("SELECT id FROM clusters WHERE video_id = ?", [video]) == []
+    assert orjson.loads((output.output_dir / "clustering_result.json").read_bytes())["clusters"] == []

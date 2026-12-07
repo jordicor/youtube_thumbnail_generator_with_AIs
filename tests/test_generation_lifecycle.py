@@ -436,7 +436,7 @@ async def test_recovery_releases_only_the_dead_generation_executor(generation_db
         )
     await generation_db.commit()
 
-    assert await release_interrupted_tasks(generation_db) == {'analyses': 0, 'generations': 0 if cancelled else 1}
+    assert await release_interrupted_tasks(generation_db) == {'analyses': 0, 'generations': 0 if cancelled else 1, 'uploads': 0}
     assert (await service.get_job(job['id']))['status'] == ('cancelled' if cancelled else 'error')
     assert await video_status(generation_db) == 'analyzed'
 

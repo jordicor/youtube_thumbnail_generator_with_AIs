@@ -9,7 +9,9 @@
  * window.AppSettings shares them with the pages: `ready` resolves once they are
  * loaded, and saving dispatches "settings:changed" on document with
  * {settings, previous} as its detail. Any element with data-open-settings opens
- * the dialog at that section ("thumbnails" or "texts").
+ * the dialog at that section ("thumbnails", "texts", "youtube" or "gpu"), and
+ * opening it dispatches "settings:opened". The YouTube section is
+ * static/js/youtube.js's: its actions apply at once, outside Save.
  */
 
 (function () {
@@ -541,7 +543,7 @@
 
     /**
      * Open the dialog with the saved settings, at one of its sections.
-     * @param {string} section - thumbnails or texts
+     * @param {string} section - thumbnails, texts, youtube or gpu
      */
     async function open(section) {
         try {
@@ -560,7 +562,10 @@
         const target = dialog.querySelector(`[data-settings-section="${section}"]`);
         if (!target) throw new Error(`Unknown settings section: ${section}`);
         dialog.querySelector('.settings-body').scrollTop = section === 'thumbnails' ? 0 : target.offsetTop;
-        target.querySelector('select, button').focus({ preventScroll: true });
+        // The YouTube section has no controls until its channels load
+        (target.querySelector('select, button:not(:disabled), a[href]') ?? dialog.querySelector('[data-settings-cancel]'))
+            .focus({ preventScroll: true });
+        document.dispatchEvent(new CustomEvent('settings:opened', { detail: { section } }));
 
         if (!textModels) {
             loadTextModels().then(() => {
@@ -630,7 +635,8 @@
         }
     });
     document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && isOpen()) close();
+        // Escape in a confirmation opened from Settings closes only that confirmation
+        if (e.key === 'Escape' && isOpen() && !document.getElementById('modalOverlay')?.classList.contains('visible')) close();
     });
     saveButton.addEventListener('click', save);
     document.getElementById('settingsComfyCheck').addEventListener('click', checkComfyUI);

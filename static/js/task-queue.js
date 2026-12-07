@@ -354,8 +354,7 @@ class TaskQueueManager {
         this._notifyListeners('task_completed', task);
 
         const name = ThumbnailApp.formatVideoName(task.video_name);
-        const message = task.type === 'analysis' ? 'task_queue.analysis_complete' : 'task_queue.generation_complete';
-        ThumbnailApp.showToast(t(message, { name }), 'success');
+        ThumbnailApp.showToast(t(`task_queue.${task.type}_complete`, { name }), 'success');
     }
 
     /**
@@ -388,7 +387,11 @@ class TaskQueueManager {
     async confirmCancelTask(taskType, taskId) {
         const confirmed = await showModal({
             title: t('task_queue.cancel_title'),
-            message: t(taskType === 'generation' ? 'task_queue.cancel_confirm_generation' : 'task_queue.cancel_confirm'),
+            message: t({
+                analysis: 'task_queue.cancel_confirm',
+                generation: 'task_queue.cancel_confirm_generation',
+                upload: 'task_queue.cancel_confirm_upload',
+            }[taskType]),
             type: 'warning',
             confirmText: t('common.cancel'),
             cancelText: t('common.close'),
@@ -560,8 +563,9 @@ class TaskQueueManager {
         const typeLabel = this.getTaskTypeLabel(task);
         const stopping = this.isStopping(task);
         const progressHtml = isActive && !stopping ? this.renderProgress(task) : this.renderStepOnly(task);
-        // A task that is already stopping cannot be cancelled again
-        const cancelHtml = stopping ? '' : `
+        // A task that is already stopping cannot be cancelled again, nor an upload YouTube already has
+        const cancellable = !stopping && !(task.type === 'upload' && task.status === 'processing');
+        const cancelHtml = !cancellable ? '' : `
                     <button class="task-item-cancel"
                             data-task-type="${task.type}"
                             data-task-id="${task.id}"
@@ -592,16 +596,14 @@ class TaskQueueManager {
         if (this.isQueued(task)) {
             return '⏳';
         }
-        return task.type === 'analysis' ? '🔍' : '🎨';
+        return { analysis: '🔍', generation: '🎨', upload: '⬆️' }[task.type];
     }
 
     /**
      * Get localized label for task type.
      */
     getTaskTypeLabel(task) {
-        return task.type === 'analysis'
-            ? t('task_queue.analysis')
-            : t('task_queue.generation');
+        return t(`task_queue.${task.type}`);
     }
 
     /**
@@ -615,6 +617,11 @@ class TaskQueueManager {
             progressText = t('task_queue.thumbnails_progress', {
                 done: task.thumbnails_generated || 0,
                 total: task.total_thumbnails
+            });
+        } else if (task.type === 'upload' && task.status === 'uploading' && task.bytes_total) {
+            progressText = t('task_queue.upload_progress', {
+                sent: ThumbnailApp.formatBytes(task.bytes_sent),
+                total: ThumbnailApp.formatBytes(task.bytes_total)
             });
         } else {
             progressText = this.stepLabel(task);

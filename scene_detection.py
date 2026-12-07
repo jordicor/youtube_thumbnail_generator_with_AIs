@@ -10,8 +10,9 @@ import orjson
 from pathlib import Path
 from typing import Optional
 from dataclasses import dataclass, asdict
+from time import monotonic
 
-from scenedetect import detect, AdaptiveDetector, ContentDetector, HashDetector, ThresholdDetector
+from scenedetect import open_video, SceneManager, SceneDetector, AdaptiveDetector, ContentDetector, HashDetector, ThresholdDetector
 from scenedetect.frame_timecode import FrameTimecode
 
 from config import (
@@ -24,7 +25,7 @@ from config import (
     FRAME_SCALING_BY_VIDEO_DURATION,
     FRAME_SCALING_BY_SCENE_DURATION,
 )
-from utils import setup_logger, VideoOutput, write_image
+from utils import setup_logger, VideoOutput, write_image, check_analysis_cancelled
 
 logger = setup_logger(__name__)
 
@@ -158,7 +159,31 @@ def calculate_frame_indices(start_frame: int, end_frame: int, num_frames: int = 
     return sorted(set(indices))
 
 
-def detect_scenes(video_path: Path, output: VideoOutput) -> Optional[SceneDetectionResult]:
+class _CancellationDetector(SceneDetector):
+    """Check every frame, including long scenes with no cuts, and stop cleanly."""
+
+    def __init__(self, manager, cancellation_check):
+        super().__init__()
+        self.manager = manager
+        self.cancellation_check = cancellation_check
+        self.error = None
+        self.next_check = 0.0
+
+    def process_frame(self, frame_num, frame_img):
+        now = monotonic()
+        if now < self.next_check:
+            return []
+        self.next_check = now + 0.25
+        try:
+            check_analysis_cancelled(self.cancellation_check)
+        except Exception as error:
+            # Let SceneManager drain and join its decoder before propagating.
+            self.error = error
+            self.manager.stop()
+        return []
+
+
+def detect_scenes(video_path: Path, output: VideoOutput, cancellation_check=None) -> Optional[SceneDetectionResult]:
     """
     Detect scenes in a video and determine which frames to extract.
 
@@ -171,6 +196,7 @@ def detect_scenes(video_path: Path, output: VideoOutput) -> Optional[SceneDetect
     """
 
     logger.info(f"Detecting scenes in: {video_path.name}")
+    check_analysis_cancelled(cancellation_check)
 
     # Check if already processed
     if output.scenes_file.exists():
@@ -194,7 +220,16 @@ def detect_scenes(video_path: Path, output: VideoOutput) -> Optional[SceneDetect
         logger.info(f"Using {SCENE_DETECTOR} detector with threshold {SCENE_THRESHOLD}")
 
         # Detect scenes
-        scene_list = detect(str(video_path), detector, show_progress=True)
+        video = open_video(str(video_path))
+        manager = SceneManager()
+        cancellation = _CancellationDetector(manager, cancellation_check)
+        manager.add_detector(cancellation)
+        manager.add_detector(detector)
+        manager.detect_scenes(video, show_progress=True)
+        if cancellation.error is not None:
+            raise cancellation.error
+        check_analysis_cancelled(cancellation_check)
+        scene_list = manager.get_scene_list()
 
         if not scene_list:
             logger.warning("No scenes detected, treating entire video as one scene")
@@ -296,12 +331,15 @@ def detect_scenes(video_path: Path, output: VideoOutput) -> Optional[SceneDetect
 
         return result
 
+    except InterruptedError:
+        raise
     except Exception as e:
         logger.error(f"Scene detection failed: {e}")
         return None
 
 
-def extract_scene_frames(video_path: Path, result: SceneDetectionResult, output: VideoOutput) -> list[Path]:
+def extract_scene_frames(video_path: Path, result: SceneDetectionResult, output: VideoOutput,
+                         cancellation_check=None) -> list[Path]:
     """
     Extract the selected frames from each scene.
 
@@ -336,15 +374,17 @@ def extract_scene_frames(video_path: Path, result: SceneDetectionResult, output:
         all_frames.sort(key=lambda x: x[1])
 
         for scene_idx, frame_idx in all_frames:
+            check_analysis_cancelled(cancellation_check)
+            frame_path = output.frames_dir / f"scene_{scene_idx:03d}_frame_{frame_idx:06d}.jpg"
+            if frame_path.is_file() and frame_path.stat().st_size:
+                extracted_frames.append(frame_path)
+                continue
             # Seek to frame
             cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
             ret, frame = cap.read()
 
             if ret:
                 # Save frame
-                frame_filename = f"scene_{scene_idx:03d}_frame_{frame_idx:06d}.jpg"
-                frame_path = output.frames_dir / frame_filename
-
                 write_image(frame_path, frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
                 extracted_frames.append(frame_path)
             else:
@@ -363,7 +403,8 @@ def extract_scene_frames(video_path: Path, result: SceneDetectionResult, output:
 # MAIN FUNCTION
 # =============================================================================
 
-def process_video_scenes(video_path: Path, output: VideoOutput) -> tuple[Optional[SceneDetectionResult], list[Path]]:
+def process_video_scenes(video_path: Path, output: VideoOutput,
+                         cancellation_check=None) -> tuple[Optional[SceneDetectionResult], list[Path]]:
     """
     Full scene detection and frame extraction pipeline.
 
@@ -376,7 +417,8 @@ def process_video_scenes(video_path: Path, output: VideoOutput) -> tuple[Optiona
     """
 
     # Detect scenes
-    result = detect_scenes(video_path, output)
+    result = detect_scenes(video_path, output, cancellation_check)
+    check_analysis_cancelled(cancellation_check)
 
     if not result:
         return None, []
@@ -385,6 +427,6 @@ def process_video_scenes(video_path: Path, output: VideoOutput) -> tuple[Optiona
                 for scene in result.scenes for number in scene.frame_indices]
     if expected and all(path.is_file() and path.stat().st_size for path in expected):
         return result, expected
-    frames = extract_scene_frames(video_path, result, output)
+    frames = extract_scene_frames(video_path, result, output, cancellation_check)
 
     return result, frames

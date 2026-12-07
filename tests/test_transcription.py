@@ -179,8 +179,8 @@ def analysis(test_db, video, monkeypatch):
     from services import analysis_service
 
     monkeypatch.setattr(analysis_service, "OUTPUT_DIR", video.output.output_dir.parent)
-    monkeypatch.setattr(analysis_service, "process_video_scenes", lambda path, output: (SimpleNamespace(), []))
-    monkeypatch.setattr(analysis_service, "process_faces", lambda frames, output: SimpleNamespace(all_faces=[]))
+    monkeypatch.setattr(analysis_service, "process_video_scenes", lambda path, output, cancellation_check=None: (SimpleNamespace(), []))
+    monkeypatch.setattr(analysis_service, "process_faces", lambda frames, output, cancellation_check=None: SimpleNamespace(all_faces=[]))
 
     async def run():
         cursor = await test_db.execute(
@@ -237,3 +237,36 @@ def test_titles_of_a_video_that_cannot_be_transcribed_fail_with_the_reason(video
 
     assert failure.value.status_code == 502
     assert "Permission denied" in failure.value.detail
+
+
+
+def test_cancellation_during_audio_extraction_never_contacts_the_provider(video, monkeypatch):
+    cancelled = False
+    extract = video.module.extract_audio
+    provider_calls = video.heard("Should not be requested")
+
+    def extract_then_cancel(path):
+        nonlocal cancelled
+        audio = extract(path)
+        cancelled = True
+        return audio
+
+    monkeypatch.setattr(video.module, "extract_audio", extract_then_cancel)
+    with pytest.raises(InterruptedError):
+        video.module.transcribe_video(video.path, video.output, lambda: cancelled)
+    assert provider_calls == []
+    assert all(not path.exists() for path in video.tools.audio_files)
+    assert not video.output.transcription_file.exists()
+
+
+def test_cancellation_keeps_the_result_of_an_already_sent_transcription(video, monkeypatch):
+    cancelled = False
+
+    def transcribe(path):
+        nonlocal cancelled
+        cancelled = True
+        return "Already paid and completed", {"text": "Already paid and completed"}
+
+    monkeypatch.setattr(video.module, "transcribe_elevenlabs", transcribe)
+    assert video.module.transcribe_video(video.path, video.output, lambda: cancelled) == "Already paid and completed"
+    assert video.module.read_transcription(video.output) == "Already paid and completed"

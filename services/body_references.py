@@ -15,7 +15,7 @@ from services.face_index import (
     MIN_IDENTITY_SIMILARITY,
     load_face_index,
 )
-from utils import read_image
+from utils import read_image, analysis_model_lock, check_analysis_cancelled
 
 MODEL_URL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task"
 MODEL_SHA256 = "5134a3aad27a58b93da0088d431f366da362b44e3ccfbe3462b3827a839011b1"
@@ -277,7 +277,11 @@ def associate_poses(result, face_boxes, frame, segments, obstacles, portraits):
 def ensure_body_index(output_dir, cancellation_check=None, force=False):
     """Analyze once locally and cache measurements, not model-dependent photo choices."""
     output_dir = Path(output_dir)
-    with _analysis_lock:
+    check_analysis_cancelled(cancellation_check)
+    cached = load_body_index(output_dir)
+    if cached is not None and not force:
+        return cached
+    with analysis_model_lock(_analysis_lock, cancellation_check):
         cached = load_body_index(output_dir)
         if cached is not None and not force:
             return cached

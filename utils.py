@@ -7,12 +7,32 @@ Common utilities, logging, and helper functions.
 import os
 import sys
 import logging
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from datetime import datetime
 from typing import Optional, Sequence
 import orjson
 
 import config
+
+
+def check_analysis_cancelled(cancellation_check):
+    """Stop before another unit of analysis work starts."""
+    if cancellation_check and cancellation_check():
+        raise InterruptedError("Analysis cancelled.")
+
+
+@contextmanager
+def analysis_model_lock(lock, cancellation_check=None):
+    """Wait for a shared model without making cancellation wait for another video."""
+    check_analysis_cancelled(cancellation_check)
+    while not lock.acquire(timeout=0.2):
+        check_analysis_cancelled(cancellation_check)
+    try:
+        check_analysis_cancelled(cancellation_check)
+        yield
+    finally:
+        lock.release()
 
 # Configure Windows streams in place without taking ownership of their buffers.
 if sys.platform == 'win32':
