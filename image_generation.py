@@ -1,7 +1,7 @@
 """
 YouTube Thumbnail Generator - Image Generation Module
 ======================================================
-Generates thumbnail images using Gemini (Nano Banana Pro),
+Generates thumbnail images using Gemini (Nano Banana models),
 OpenAI GPT Image, or Replicate APIs.
 """
 
@@ -721,7 +721,7 @@ def generate_with_gemini(
     image: ThumbnailImage = None
 ) -> Path:
     """
-    Generate image using Google Gemini API (Nano Banana / Nano Banana Pro / Nano Banana 2).
+    Generate image using Google Gemini API (Nano Banana models).
 
     Args:
         prompt: Text prompt for image generation (V1) or fallback (V2)

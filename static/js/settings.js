@@ -22,6 +22,7 @@
 
     // Image models: short name and, if any, what they are best at (ai_config.<key>)
     const IMAGE_MODEL_LABELS = {
+        'gemini-nano-banana-3': ['Nano Banana 3', null],
         'gemini-3-pro-image': ['Nano Banana Pro', 'best_quality'],
         'gemini-nano-banana-2.1': ['Nano Banana 2.1', 'fast'],
         'gpt-image-2.6-sunburst': ['GPT Image 2.6 Sunburst', 'best'],

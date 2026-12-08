@@ -48,6 +48,7 @@ class GenerationRequest(BaseModel):
     # Image generation settings
     image_provider: Literal["gemini", "openai", "poe", "replicate", "comfyui"] = "gemini"
     gemini_model: Optional[Literal[
+        "gemini-nano-banana-3",
         "gemini-3-pro-image",
         "gemini-nano-banana-2.1"
     ]] = None

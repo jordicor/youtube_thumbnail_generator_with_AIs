@@ -233,10 +233,9 @@ KEEP_RAW_THUMBNAILS = os.getenv("KEEP_RAW_THUMBNAILS", "true").lower() == "true"
 IMAGE_PROVIDER = os.getenv("IMAGE_PROVIDER", "gemini")
 
 # Gemini settings
-GEMINI_IMAGE_MODEL = os.getenv("GEMINI_IMAGE_MODEL", "gemini-3-pro-image")
+GEMINI_IMAGE_MODEL = os.getenv("GEMINI_IMAGE_MODEL", "gemini-nano-banana-3")
 
-# Output resolution of the Gemini image models, for 16:9:
-# "1K" (1376x768), "2K" (2752x1536) or "4K" (5504x3072)
+# Gemini resolution preset for 16:9: 1K, 2K, or 4K. Native dimensions vary by model.
 GEMINI_PRO_OUTPUT_RESOLUTION = os.getenv("GEMINI_PRO_OUTPUT_RESOLUTION", "2K")
 
 # OpenAI GPT Image settings
@@ -257,8 +256,9 @@ POE_IMAGE_ASPECT = "16:9"
 # MODEL CATALOGS (for CLI and Web interface)
 # =============================================================================
 
-# Gemini models for image generation (checked against the Gemini API on 2026-10-24)
+# Gemini models for image generation
 GEMINI_MODELS = {
+    "gemini-nano-banana-3": "Image generation and editing with multiple references (Nano Banana 3)",
     "gemini-3-pro-image": "Best quality, 4K (Nano Banana Pro)",
     "gemini-nano-banana-2.1": "Fast, 4K, cheaper (Nano Banana 2.1, 2026-10-06)",
 }
@@ -306,8 +306,9 @@ POE_MODEL_MAX_REFS = {
 
 # Maximum reference images per GEMINI model: up to 14 mixed references
 # gemini-3-pro-image: up to 6 objects + 5 people
-# gemini-nano-banana-2.1: up to 10 objects + 4 people
+# gemini-nano-banana-3 and gemini-nano-banana-2.1: up to 10 object and 4 character reference images
 GEMINI_MODEL_MAX_REFS = {
+    "gemini-nano-banana-3": 14,
     "gemini-3-pro-image": 14,
     "gemini-nano-banana-2.1": 14,
 }
