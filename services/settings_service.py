@@ -107,6 +107,7 @@ class AppSettings(_Strict):
     image: ImageEngine
     generation: GenerationDefaults
     comfyui: Connection
+    max_characters: int | None = Field(default=None, gt=0, strict=True)
 
     @model_validator(mode="after")
     def _face_photos_fit_model(self):
@@ -139,6 +140,13 @@ def default_settings() -> AppSettings:
             "provider_fallback": False,
         },
     )
+
+
+async def load_character_limit(db: aiosqlite.Connection) -> int | None:
+    """Analysis only needs its limit, even if a saved generation model is unavailable."""
+    async with db.execute("SELECT json_extract(data, '$.max_characters') FROM app_settings WHERE id = 1") as cursor:
+        row = await cursor.fetchone()
+    return row[0] if row else None
 
 
 async def load_settings(db: aiosqlite.Connection) -> AppSettings:

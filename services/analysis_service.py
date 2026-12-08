@@ -275,6 +275,8 @@ class AnalysisService:
         cancellation_check: Optional[Callable[[], bool]] = None,
         refresh_references: bool = False,
         expected_reference_revision: Optional[int] = None,
+        max_characters: int | None = None,
+        explicit_character_limit: bool = False,
     ):
         """
         Run full analysis pipeline for a video.
@@ -380,6 +382,8 @@ class AnalysisService:
                         force_clustering or force_faces,
                         clustering_eps,
                         clustering_min_samples,
+                        max_characters=max_characters,
+                        explicit_character_limit=explicit_character_limit,
                         body_index=body_index,
                         cancellation_check=cancellation_check,
                     )
@@ -661,6 +665,8 @@ class AnalysisService:
         min_samples: int,
         body_index=None,
         cancellation_check=None,
+        max_characters: int | None = None,
+        explicit_character_limit: bool = False,
     ):
         """
         Run face clustering and save results to database.
@@ -677,14 +683,24 @@ class AnalysisService:
         stat = output.faces_file.stat()
         inputs = {
             "faces_fingerprint": [stat.st_mtime_ns, stat.st_size],
-            "parameters": {"eps": eps, "min_samples": min_samples},
+            "parameters": {"eps": eps, "min_samples": min_samples, "max_characters": max_characters},
         }
         async with self.db.execute("SELECT clustering_inputs FROM videos WHERE id = ?", [video_id]) as cursor:
             row = await cursor.fetchone()
         if row is None:
             raise AnalysisCancelledError("Video removed before clustering.")
+
+        def same_saved_grouping(previous: dict) -> bool:
+            if explicit_character_limit:
+                return previous == inputs
+            # A change in global settings alone must not replace edited people on a retry.
+            parameters = dict(previous.get("parameters") or {})
+            parameters.pop("max_characters", None)
+            return (previous.get("faces_fingerprint") == inputs["faces_fingerprint"]
+                    and parameters == {"eps": eps, "min_samples": min_samples})
+
         stored = row[0]
-        if not force and stored is not None and orjson.loads(stored) == inputs:
+        if not force and stored is not None and same_saved_grouping(orjson.loads(stored)):
             return
 
         clustering_result_path = output.output_dir / "clustering_result.json"
@@ -713,7 +729,7 @@ class AnalysisService:
             await self.db.commit()
             if cursor.rowcount != 1:
                 raise AnalysisCancelledError("Video changed before its stored grouping could be verified.")
-            if not force and previous == inputs:
+            if not force and same_saved_grouping(previous):
                 return
         if force or (result is not None and any(result.get(key) != value for key, value in inputs.items())):
             result = None
@@ -736,6 +752,7 @@ class AnalysisService:
                 video_output_dir=output.output_dir,
                 eps=eps,
                 min_samples=min_samples,
+                max_characters=max_characters,
                 save_representatives=True
             )
 

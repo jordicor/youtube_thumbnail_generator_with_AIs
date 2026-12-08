@@ -188,9 +188,25 @@ async def test_black_and_white_frames_are_not_picked_as_references(test_db, clus
 
 
 
+def test_character_limit_is_optional_and_keeps_the_largest_detected_groups():
+    from face_clustering import cluster_faces
+
+    faces = []
+    for person in range(12):
+        embedding = [0.0] * 512
+        embedding[person] = 1.0
+        for frame in range(5 + person):
+            faces.append({"embedding": embedding, "frame_path": f"scene{frame}_frame_{person}.jpg",
+                          "bbox": [0, 0, 10, 10]})
+    assert cluster_faces(faces)["num_clusters"] == 12
+    limited = cluster_faces(faces, max_characters=11)
+    assert [group["num_frames"] for group in limited["clusters"]] == list(range(16, 5, -1))
+    assert not limited["outliers"]
+
+
 async def test_rerunning_from_the_cache_needs_the_faces(test_db, clustered_video):
     video_id, output = clustered_video
-    (output.output_dir / 'clustering_result.json').write_bytes(orjson.dumps({'parameters': {'eps': 0.5, 'min_samples': 3}, 'faces_fingerprint': [output.faces_file.stat().st_mtime_ns, output.faces_file.stat().st_size], 'clusters': [
+    (output.output_dir / 'clustering_result.json').write_bytes(orjson.dumps({'parameters': {'eps': 0.5, 'min_samples': 3, 'max_characters': None}, 'faces_fingerprint': [output.faces_file.stat().st_mtime_ns, output.faces_file.stat().st_size], 'clusters': [
         {'cluster_index': 0, 'frames': [], 'representative_frame': ''}
     ]}))
 
@@ -435,21 +451,22 @@ async def test_clustering_retry_keeps_manual_edits_and_job_links(
     assert len(before) == 1 and before[0][:3] == (person, 'Ana', 'Host')
     service = AnalysisService(test_db)
     await service.update_video_status(video, "error", "Transcription failed")
-    await service.run_full_analysis(video)
+    await service.run_full_analysis(video, max_characters=1)
     assert (await service.get_video(video))["status"] == "analyzed"
     assert await edited_person() == before
 
 
-@pytest.mark.parametrize("change", ["faces", "eps", "min_samples"])
+@pytest.mark.parametrize("change", ["faces", "eps", "min_samples", "max_characters"])
 async def test_changed_clustering_inputs_recompute_off_the_event_loop(test_db, clustered_video, monkeypatch, change):
     import threading
 
     video, output = clustered_video
-    await _save(test_db, video, output)
+    if change != "max_characters":
+        await _save(test_db, video, output)
     module = sys.modules["face_clustering"]
     result = module.run_clustering_pipeline()
     stat = output.faces_file.stat()
-    cache = dict(result, parameters={"eps": 0.5, "min_samples": 3},
+    cache = dict(result, parameters={"eps": 0.5, "min_samples": 3, "max_characters": None},
                  faces_fingerprint=[stat.st_mtime_ns, stat.st_size])
     (output.output_dir / "clustering_result.json").write_bytes(orjson.dumps(cache))
     if change == "faces":
@@ -465,9 +482,33 @@ async def test_changed_clustering_inputs_recompute_off_the_event_loop(test_db, c
         return result
 
     monkeypatch.setattr(module, "run_clustering_pipeline", cluster)
-    await AnalysisService(test_db)._run_clustering(video, output, False, eps, min_samples)
+    limit = 1 if change == "max_characters" else None
+    await AnalysisService(test_db)._run_clustering(video, output, False, eps, min_samples, max_characters=limit)
     assert len(calls) == 1 and calls[0][0] != threading.get_ident()
-    assert (calls[0][1]["eps"], calls[0][1]["min_samples"]) == (eps, min_samples)
+    assert (calls[0][1]["eps"], calls[0][1]["min_samples"], calls[0][1]["max_characters"]) == (eps, min_samples, limit)
+
+
+async def test_explicit_unlimited_rebuilds_an_old_grouping_only_once(test_db, clustered_video, monkeypatch):
+    video, output = clustered_video
+    service = AnalysisService(test_db)
+    await _save(test_db, video, output)
+    saved = orjson.loads((await service.get_video(video))["clustering_inputs"])
+    del saved["parameters"]["max_characters"]
+    await test_db.execute("UPDATE videos SET clustering_inputs = ? WHERE id = ?", [orjson.dumps(saved).decode(), video])
+    await test_db.commit()
+
+    module = sys.modules["face_clustering"]
+    result = module.run_clustering_pipeline()
+    limits = []
+
+    def cluster(**kwargs):
+        limits.append(kwargs["max_characters"])
+        return result
+
+    monkeypatch.setattr(module, "run_clustering_pipeline", cluster)
+    for _ in range(2):
+        await service._run_clustering(video, output, False, 0.5, 3, max_characters=None, explicit_character_limit=True)
+    assert limits == [None]
 
 
 async def test_retry_with_no_faces_removes_previous_people(test_db, clustered_video, cached_analysis_steps, monkeypatch):

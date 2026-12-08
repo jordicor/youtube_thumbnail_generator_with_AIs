@@ -68,7 +68,6 @@ def pipeline(tmp_path, monkeypatch):
         "transcription": SimpleNamespace(transcribe_video=transcribe, read_transcription=lambda output: None),
         "prompt_generation": SimpleNamespace(generate_thumbnail_images=ideas),
         "image_generation": SimpleNamespace(generate_thumbnails_from_images=images),
-        "gransabio_prompt_generator": SimpleNamespace(PromptGenerationConfig=SimpleNamespace),
     }
     for name, module in modules.items():
         monkeypatch.setitem(sys.modules, name, module)
@@ -124,6 +123,31 @@ def test_dry_run_does_not_process_or_create_output(pipeline, single):
 
     assert pipeline.calls == []
     assert not pipeline.output.exists()
+
+
+def test_process_validates_the_selected_local_ideas_model_once_per_batch(pipeline, monkeypatch):
+    import gransabio_prompt_generator as prompts
+
+    catalogs = []
+    async def catalog():
+        catalogs.append(True)
+        return {"ollama": [{"key": "local-vision", "capabilities": ["text", "vision"]}]}
+
+    monkeypatch.setattr(prompts, "_model_catalog", catalog)
+    generate = pipeline.modules["prompt_generation"].generate_thumbnail_images
+    def ideas(**kwargs):
+        config = kwargs["prompt_config"]
+        assert (config.provider, config.model, config.model_info["key"]) == ("ollama", "local-vision", "local-vision")
+        return generate(**kwargs)
+
+    pipeline.modules["prompt_generation"].generate_thumbnail_images = ideas
+    args = ["--source", pipeline.source, "--output", pipeline.output, "--prompt-provider", "ollama"]
+    assert pipeline.run("--source", pipeline.source, "--prompt-provider", "", "--dry-run") == 1
+    assert pipeline.run(*args) == 1
+    assert pipeline.run(*args, "--prompt-model", "missing") == 1
+    assert not pipeline.calls
+    assert pipeline.run(*args, "--prompt-model", "local-vision") == 0
+    assert len(catalogs) == 2  # One failed selection and one successful two-video batch.
 
 
 def test_force_prompts_includes_completed_videos_in_a_batch(pipeline):

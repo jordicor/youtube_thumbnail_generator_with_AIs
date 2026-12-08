@@ -56,6 +56,8 @@ async def enqueue_analysis(
     clustering_min_samples: int = 3,
     refresh_references: bool = False,
     expected_reference_revision: Optional[int] = None,
+    max_characters: int | None = None,
+    explicit_character_limit: bool = False,
 ) -> Optional[str]:
     """
     Enqueue a video analysis job.
@@ -86,6 +88,8 @@ async def enqueue_analysis(
             force_transcription=force_transcription,
             clustering_eps=clustering_eps,
             clustering_min_samples=clustering_min_samples,
+            max_characters=max_characters,
+            explicit_character_limit=explicit_character_limit,
             refresh_references=refresh_references,
             expected_reference_revision=expected_reference_revision,
         )

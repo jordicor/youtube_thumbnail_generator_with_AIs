@@ -349,6 +349,8 @@
     "ideas_info": "Escribe la idea de cada miniatura (escena, pose y texto) a partir de la transcripción, las fotos de cara y la imagen de estilo, a través de Gran Sabio. Tiene que ser un modelo que vea imágenes.",
     "drawing_title": "Quién la dibuja",
     "drawing_info": "Dibuja cada miniatura a partir de su idea y de las fotos de cara.",
+    "max_characters": "Máximo de personajes que se conservan al analizar un vídeo",
+    "all_characters": "Todos los personajes detectados",
     "defaults_title": "Con qué empieza cada vídeo",
     "defaults_info": "Lo que trae la pestaña «Generar» al abrir un vídeo. Allí puedes cambiarlo solo para ese vídeo.",
     "in_look": "En «Aspecto»",

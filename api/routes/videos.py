@@ -19,6 +19,7 @@ from services.video_service import VideoService
 from services.youtube_service import UploadActive
 from services.analysis_service import AnalysisService
 from services.directory_service import DirectoryService
+from services.settings_service import load_character_limit
 from job_queue.queue import enqueue_analysis
 from i18n.i18n import translate as t
 
@@ -206,11 +207,13 @@ async def reanalyze_video(video_id: int):
         if not await asyncio.to_thread(os.path.isfile, video['filepath']):
             raise HTTPException(status_code=409, detail=t('api.errors.video_file_missing'))
 
+        max_characters = await load_character_limit(db)
         analysis_run = await service.claim_analysis(video_id)
         if analysis_run is None:
             raise video_taken_error((await service.get_video(video_id))['status'])
 
-    job_id = await enqueue_analysis(video_id=video_id, analysis_run=analysis_run, reset=True)
+    job_id = await enqueue_analysis(video_id=video_id, analysis_run=analysis_run, reset=True,
+                                    max_characters=max_characters)
 
     if not job_id:
         # Nothing was queued or deleted: the video goes back as it was

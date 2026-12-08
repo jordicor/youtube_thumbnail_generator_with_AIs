@@ -349,6 +349,8 @@
     "ideas_info": "Writes the idea of each thumbnail (scene, pose and text) from the transcript, the face photos and the style image, through Gran Sabio. It must be a model that sees images.",
     "drawing_title": "Who draws it",
     "drawing_info": "Draws each thumbnail from its idea and the face photos.",
+    "max_characters": "Maximum characters to keep when analyzing a video",
+    "all_characters": "All detected characters",
     "defaults_title": "What every video starts with",
     "defaults_info": "What the \"Generate\" tab has when you open a video. There you can change it for that video only.",
     "in_look": "In \"Look\"",

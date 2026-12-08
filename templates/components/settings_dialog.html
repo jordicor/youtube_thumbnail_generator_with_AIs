@@ -94,6 +94,10 @@
                 </div>
 
                 <div class="settings-group">
+                    <label class="field">
+                        <span class="field-label">{{ t('settings.max_characters') }}</span>
+                        <input class="input" id="settingsMaxCharacters" type="number" min="1" step="1" placeholder="{{ t('settings.all_characters') }}">
+                    </label>
                     <h5>{{ t('settings.defaults_title') }}</h5>
                     <p class="form-hint">{{ t('settings.defaults_info') }}</p>
                     <div class="settings-defaults">

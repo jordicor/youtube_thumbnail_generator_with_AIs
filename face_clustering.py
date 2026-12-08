@@ -32,7 +32,6 @@ CLUSTERING_METRIC = 'cosine'   # Distance metric (cosine for facial embeddings)
 
 # Cluster filtering
 MIN_CLUSTER_FRAMES = 5         # Minimum frames to consider a valid cluster
-MAX_CLUSTERS = 10              # Maximum clusters to return
 
 
 # =============================================================================
@@ -42,7 +41,8 @@ MAX_CLUSTERS = 10              # Maximum clusters to return
 def cluster_faces(
     faces_data: List[Dict[str, Any]],
     eps: float = CLUSTERING_EPS,
-    min_samples: int = CLUSTERING_MIN_SAMPLES
+    min_samples: int = CLUSTERING_MIN_SAMPLES,
+    max_characters: int | None = None,
 ) -> Dict[str, Any]:
     """
     Group faces into clusters based on their embeddings.
@@ -63,6 +63,8 @@ def cluster_faces(
         - 'num_clusters': Number of clusters found
         - 'total_faces': Total faces processed
     """
+    if max_characters is not None and (type(max_characters) is not int or max_characters < 1):
+        raise ValueError("Maximum characters must be a positive integer")
     if not faces_data:
         logger.warning("No faces data provided for clustering")
         return {'clusters': [], 'outliers': [], 'num_clusters': 0, 'total_faces': 0}
@@ -167,12 +169,9 @@ def cluster_faces(
         cluster['cluster_index'] = i
 
     # Limit number of clusters
-    if len(processed_clusters) > MAX_CLUSTERS:
-        logger.warning(f"Too many clusters ({len(processed_clusters)}), keeping top {MAX_CLUSTERS}")
-        extra_clusters = processed_clusters[MAX_CLUSTERS:]
-        for cluster in extra_clusters:
-            outliers.extend(cluster['frames'])
-        processed_clusters = processed_clusters[:MAX_CLUSTERS]
+    if max_characters is not None and len(processed_clusters) > max_characters:
+        logger.info(f"Keeping {max_characters} of {len(processed_clusters)} detected characters as requested")
+        processed_clusters = processed_clusters[:max_characters]
 
     logger.info(f"Found {len(processed_clusters)} clusters, {len(outliers)} outliers")
 
@@ -407,7 +406,8 @@ def run_clustering_pipeline(
     video_output_dir: Path,
     eps: float = CLUSTERING_EPS,
     min_samples: int = CLUSTERING_MIN_SAMPLES,
-    save_representatives: bool = True
+    save_representatives: bool = True,
+    max_characters: int | None = None,
 ) -> Dict[str, Any]:
     """
     Run the complete clustering pipeline for an analyzed video.
@@ -416,6 +416,7 @@ def run_clustering_pipeline(
         video_output_dir: Directory output/{video}/ with faces.json
         eps: Epsilon for DBSCAN
         min_samples: Minimum samples for cluster
+        max_characters: Optional maximum number of characters to keep
         save_representatives: Whether to copy representative frames
 
     Returns:
@@ -437,7 +438,7 @@ def run_clustering_pipeline(
         }
 
     # Run clustering
-    result = cluster_faces(faces_data, eps=eps, min_samples=min_samples)
+    result = cluster_faces(faces_data, eps=eps, min_samples=min_samples, max_characters=max_characters)
 
     # Save representatives if clusters found
     if result['clusters'] and save_representatives:
@@ -454,7 +455,8 @@ def run_clustering_pipeline(
         'num_outliers': len(result['outliers']),
         'parameters': {
             'eps': eps,
-            'min_samples': min_samples
+            'min_samples': min_samples,
+            'max_characters': max_characters,
         },
         'clusters': [
             {
@@ -490,19 +492,20 @@ def run_clustering_pipeline(
 # =============================================================================
 
 if __name__ == "__main__":
-    import sys
+    import argparse
 
-    if len(sys.argv) > 1:
-        video_dir = Path(sys.argv[1])
-    else:
-        video_dir = Path("output/test_video")
+    parser = argparse.ArgumentParser(description="Group the characters in an analyzed video.")
+    parser.add_argument("video_dir", type=Path, nargs="?", default=Path("output/test_video"))
+    parser.add_argument("--max-characters", type=int, help="Maximum characters to keep (default: all)")
+    args = parser.parse_args()
+    video_dir = args.video_dir
 
+    if args.max_characters is not None and args.max_characters < 1:
+        parser.error("--max-characters must be positive")
     if not video_dir.exists():
-        print(f"Directory not found: {video_dir}")
-        print("Usage: python face_clustering.py <output_video_directory>")
-        sys.exit(1)
+        parser.error(f"Directory not found: {video_dir}")
 
-    result = run_clustering_pipeline(video_dir)
+    result = run_clustering_pipeline(video_dir, max_characters=args.max_characters)
 
     if result.get('error'):
         print(f"Error: {result['error']}")

@@ -143,6 +143,8 @@ Each job has its own engine, chosen in **Settings**:
 
 Text models are reached through [Gran Sabio LLM](https://github.com/jordicor/GranSabio_LLM), so API keys and local servers are configured once there. When text and images share one GPU, Gran Sabio takes turns between them, and Settings can free a model's memory without stopping anything. Details in [ENGINES.md](ENGINES.md); ComfyUI setup and workflow profiles in [COMFYUI.md](COMFYUI.md).
 
+Character detection keeps every group it finds in a video. To keep fewer, enter a positive maximum in **Settings → Thumbnails**. Groups with more face detections come first, with pictures such as posters last. Leaving the field empty removes the maximum. Changing this setting applies to new groupings. An ordinary retry keeps the people you already edited. For an individual analysis request, send `max_characters` in the JSON body of `POST /api/analysis/{video_id}/start`, using `null` to explicitly regroup without a limit. A different explicit limit replaces the previous grouping. The standalone `face_clustering.py` accepts `--max-characters N` on extracted faces.
+
 The video analysis always runs locally. A cloud engine only receives what its job needs: the ideas model gets the transcript and the chosen photos, the image model gets the idea and the chosen photos, and the titles model gets the transcript. YouTube only gets what you confirm: the title, description or thumbnail you changed, or the video you chose to upload.
 
 ---
@@ -307,8 +309,10 @@ The `process` command generates thumbnails directly from video files without the
 python main.py process                           # every video in VIDEOS_DIR
 python main.py process --single "path/to/video.mp4" --output "path/to/results"
 python main.py process --dry-run                  # preview without writing files
-python main.py process --num-images 5 --image-provider comfyui
+python main.py process --num-images 5 --image-provider comfyui --prompt-provider ollama --prompt-model YOUR_VISION_MODEL
 ```
+
+`--prompt-provider` and `--prompt-model` select the thumbnail ideas engine from Gran Sabio's catalog. The default is Anthropic. Local providers (`ollama`, `llamacpp`, `openai_compatible`) and OpenRouter require an explicit model with vision. For an entirely local run, use a local ideas provider, ComfyUI for images, and set `USE_LOCAL_WHISPER=true` for transcription or pass `--skip-transcription`.
 
 `--output` controls all generated files, caches, and the pipeline log. Completed videos are skipped when their metadata and all thumbnail files are present. Use `--force-thumbnails` to generate new images while reusing analysis and ideas, or `--force-all` to rerun every stage. Processing stops at the first failure and exits with a nonzero status. Run `python main.py process --help` for the remaining options; a subcommand is always required.
 

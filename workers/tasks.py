@@ -122,6 +122,8 @@ async def analyze_video(
     clustering_min_samples: int = 3,
     refresh_references: bool = False,
     expected_reference_revision: Optional[int] = None,
+    max_characters: int | None = None,
+    explicit_character_limit: bool = False,
 ) -> dict:
     """
     Background task for full video analysis.
@@ -189,6 +191,8 @@ async def analyze_video(
                     force_transcription=reset or force_transcription,
                     clustering_eps=clustering_eps,
                     clustering_min_samples=clustering_min_samples,
+                    max_characters=max_characters,
+                    explicit_character_limit=explicit_character_limit,
                     refresh_references=refresh_references,
                     expected_reference_revision=expected_reference_revision,
                     cancellation_check=cancellation_check

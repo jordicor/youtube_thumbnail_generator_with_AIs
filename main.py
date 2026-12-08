@@ -67,7 +67,7 @@ logger = setup_logger("main", level=LOG_LEVEL)
 # =============================================================================
 
 
-def _process_video(video_path: Path, output: VideoOutput, args,
+def _process_video(video_path: Path, output: VideoOutput, args, prompt_config,
                    comfyui_config=None, comfyui_profile=None) -> None:
     """Process one file using the shared analysis, prompt, and image stages."""
     # Imports stay here so inspection and dry runs do not load GPU libraries.
@@ -76,7 +76,6 @@ def _process_video(video_path: Path, output: VideoOutput, args,
     from transcription import read_transcription, transcribe_video
     from prompt_generation import generate_thumbnail_images
     from image_generation import generate_thumbnails_from_images
-    from gransabio_prompt_generator import PromptGenerationConfig
 
     output.setup()
     # A failed rerun must not retain the previous run's completion record.
@@ -125,7 +124,7 @@ def _process_video(video_path: Path, output: VideoOutput, args,
         video_title=video_path.stem,
         output=output,
         num_images=args.num_images,
-        prompt_config=PromptGenerationConfig(provider="anthropic"),
+        prompt_config=prompt_config,
         reference_images_base64=references,
     )
     paths = generate_thumbnails_from_images(
@@ -614,6 +613,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p_proc.add_argument('--num-images', type=_positive_int, default=NUM_PROMPT_VARIATIONS)
     p_proc.add_argument('--image-provider', choices=['gemini', 'openai', 'replicate', 'poe', 'comfyui'], default=None,
                         help=f'Image generation provider (default from config: {IMAGE_PROVIDER}). Reference image support depends on the selected model.')
+    p_proc.add_argument('--prompt-provider', help='Gran Sabio provider for thumbnail ideas (default: anthropic)')
+    p_proc.add_argument('--prompt-model', help='Ideas model from the Gran Sabio catalog; required for local providers and OpenRouter')
     p_proc.add_argument('--gemini-model', choices=list(GEMINI_MODELS), default=None)
     p_proc.add_argument('--openai-model', choices=list(OPENAI_MODELS), default=None)
     p_proc.add_argument('--poe-model', choices=list(POE_MODELS), default=None)
@@ -700,6 +701,12 @@ def _run_process(args) -> int:
         if not videos:
             raise ValueError(f"No videos found in {args.source}")
 
+    from gransabio_prompt_generator import PromptGenerationConfig, require_vision_model, resolve_text_model
+    prompt_config = PromptGenerationConfig(model=args.prompt_model)
+    if args.prompt_provider is not None:
+        prompt_config.provider = args.prompt_provider
+    resolve_text_model(prompt_config.provider, prompt_config.model)
+
     if args.skip_transcription and (args.force_transcription or args.force_all):
         raise ValueError("Cannot skip transcription and force it in the same command")
     if args.force_all:
@@ -719,6 +726,9 @@ def _run_process(args) -> int:
     if not pending:
         return 0
 
+    if args.prompt_provider is not None or args.prompt_model is not None:
+        prompt_config.model_info = asyncio.run(require_vision_model(prompt_config.provider, prompt_config.model))
+
     comfyui_config = _comfyui_cli_config(args)
     comfyui_profile = None
     if (args.image_provider or IMAGE_PROVIDER) == "comfyui":
@@ -736,7 +746,7 @@ def _run_process(args) -> int:
     try:
         for index, (video, output) in enumerate(pending, 1):
             logger.info(f"Processing {index}/{len(pending)}: {video}")
-            _process_video(video, output, args, comfyui_config, comfyui_profile)
+            _process_video(video, output, args, prompt_config, comfyui_config, comfyui_profile)
     finally:
         config.OUTPUT_DIR = previous_output
         logger.removeHandler(handler)

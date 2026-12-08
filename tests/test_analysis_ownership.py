@@ -268,16 +268,32 @@ async def test_cancelling_during_transcription_stays_cancelled(test_db, worker, 
 # =============================================================================
 
 
+@pytest.mark.parametrize(("payload", "expected"), [({}, (12, False)), ({"max_characters": None}, (None, True))])
+async def test_analysis_distinguishes_the_saved_limit_from_an_explicit_request(client, test_db, real_video, monkeypatch, payload, expected):
+    settings = (await client.get("/api/settings")).json()["settings"]
+    settings["max_characters"] = 12
+    assert (await client.put("/api/settings", json=settings)).status_code == 200
+    enqueue = AsyncMock(return_value="job-1")
+    monkeypatch.setattr("api.routes.analysis.enqueue_analysis", enqueue)
+    response = await client.post(f"/api/analysis/{real_video['id']}/start", json=payload)
+    assert response.status_code == 200, response.text
+    arguments = enqueue.await_args.kwargs
+    assert (arguments["max_characters"], arguments["explicit_character_limit"]) == expected
+
+
 async def test_reanalyze_queues_the_job_and_deletes_nothing_yet(client, test_db, real_video, monkeypatch):
     enqueue = AsyncMock(return_value="job-1")
     monkeypatch.setattr("api.routes.videos.enqueue_analysis", enqueue)
 
+    settings = (await client.get("/api/settings")).json()["settings"]
+    settings["max_characters"] = 12
+    assert (await client.put("/api/settings", json=settings)).status_code == 200
     response = await client.post(f"/api/videos/{real_video['id']}/reanalyze")
 
     assert response.status_code == 200, response.text
     status, run, previous = await video_row(test_db, real_video["id"])
     assert (status, previous) == ("analyzing", "completed")
-    enqueue.assert_awaited_once_with(video_id=real_video["id"], analysis_run=run, reset=True)
+    enqueue.assert_awaited_once_with(video_id=real_video["id"], analysis_run=run, reset=True, max_characters=12)
     assert await data_counts(test_db, real_video["id"]) == (1, 1, 1)
 
 

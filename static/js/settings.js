@@ -48,6 +48,7 @@
     const imageProvider = document.getElementById('settingsImageProvider');
     const imageModel = document.getElementById('settingsImageModel');
     const numImages = document.getElementById('settingsNumImages');
+    const maxCharacters = document.getElementById('settingsMaxCharacters');
     const facePhotos = document.getElementById('settingsFacePhotos');
 
     // GET /api/settings: settings, image_models, default_image_models, face_swap_missing
@@ -450,6 +451,7 @@
         imageProvider.value = settings.image.provider;
         renderImageModels(settings.image.model);
 
+        maxCharacters.value = settings.max_characters ?? '';
         const defaults = settings.generation;
         numImages.value = defaults.num_images;
         document.getElementById('settingsExpression').value = defaults.expression ?? '';
@@ -517,6 +519,7 @@
                 provider_fallback: imageProvider.value !== 'comfyui' && document.getElementById('settingsFallback').checked,
             },
             comfyui: readComfyConnection(),
+            max_characters: maxCharacters.value === '' ? null : maxCharacters.valueAsNumber,
         };
     }
 
@@ -594,6 +597,7 @@
     }
 
     async function save() {
+        if (!maxCharacters.reportValidity()) return;
         const settings = read();
         saveButton.disabled = true;
         showError('');

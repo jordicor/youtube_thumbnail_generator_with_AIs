@@ -13,6 +13,7 @@ from api.dependencies import video_taken_error
 from database.db import get_db
 from services.analysis_service import AnalysisService
 from services.directory_service import DirectoryService
+from services.settings_service import load_character_limit
 from job_queue.queue import enqueue_analysis
 from i18n.i18n import translate as t
 
@@ -32,6 +33,7 @@ class AnalysisRequest(BaseModel):
     refresh_references: bool = False
     clustering_eps: float = 0.5
     clustering_min_samples: int = 3
+    max_characters: int | None = Field(default=None, gt=0, strict=True)
 
     @model_validator(mode="after")
     def validate_refresh_scope(self):
@@ -82,6 +84,10 @@ async def start_analysis(
 
         # One analysis owns the video; one that is running, generating or
         # still stopping after a cancellation keeps it
+        explicit_character_limit = "max_characters" in request.model_fields_set
+        max_characters = request.max_characters
+        if not explicit_character_limit and not request.refresh_references:
+            max_characters = await load_character_limit(db)
         analysis_run = await service.claim_analysis(video_id)
         if analysis_run is None:
             raise video_taken_error((await service.get_video(video_id))['status'])
@@ -97,7 +103,9 @@ async def start_analysis(
         refresh_references=request.refresh_references,
         expected_reference_revision=video["reference_revision"] if request.refresh_references else None,
         clustering_eps=request.clustering_eps,
-        clustering_min_samples=request.clustering_min_samples
+        clustering_min_samples=request.clustering_min_samples,
+        max_characters=max_characters,
+        explicit_character_limit=explicit_character_limit,
     )
 
     if not job_id:
